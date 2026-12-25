@@ -15,6 +15,8 @@ from pydantic import BaseModel, ConfigDict
 
 from market_intel.adapters.base import BrokerAdapter
 from market_intel.intel.agent import MarketIntelAgent, MarketIntelDecision, ReadOnlyToolbox
+from market_intel.intel.calendar import BLACKOUT_WINDOW
+from market_intel.intel.calendar_port import CalendarPort
 from market_intel.models import CalendarEvent, Quote, Side
 from market_intel.risk.guardrails import SafetyDecision, TradeProposal, enforce_safety_overlay
 
@@ -28,6 +30,8 @@ class TradeCheckResult(BaseModel):
     week_start_equity: Decimal
     agent_decision: MarketIntelDecision
     safety: SafetyDecision
+    calendar_available: bool = True
+    calendar_reason: str = ""
 
 
 def run_trade_check(
@@ -40,6 +44,7 @@ def run_trade_check(
     pip_value_per_1000_units: Decimal,
     untrusted_news: str = "",
     agent_decision: MarketIntelDecision | None = None,
+    calendar: CalendarPort | None = None,
 ) -> TradeCheckResult:
     """Run one offline/paper trade check.
 
@@ -53,17 +58,30 @@ def run_trade_check(
     account = broker.get_account()
     quote = broker.get_quote(instrument)
 
+    calendar_available = True
+    calendar_reason = ""
+    resolved_events: Sequence[CalendarEvent] = events
+    if calendar is not None:
+        fetched = calendar.fetch_events(
+            start=now - BLACKOUT_WINDOW,
+            end=now + BLACKOUT_WINDOW,
+            instrument=instrument,
+        )
+        resolved_events = fetched.events
+        calendar_available = not fetched.fail_closed
+        calendar_reason = fetched.reason
+
     if agent_decision is None:
         toolbox = ReadOnlyToolbox(
             quote=quote,
-            events=events,
+            events=resolved_events,
             now=now,
             untrusted_news=untrusted_news,
         )
         agent_decision = MarketIntelAgent(toolbox).decide(
             instrument=instrument,
             now=now,
-            events=events,
+            events=resolved_events,
             untrusted_news=untrusted_news,
         )
 
@@ -80,9 +98,11 @@ def run_trade_check(
         equity=account.equity,
         week_start_equity=week_start_equity,
         now=now,
-        events=events,
+        events=resolved_events,
         pip_value_per_1000_units=pip_value_per_1000_units,
         paper_mode=broker.paper_mode,
+        calendar_available=calendar_available,
+        calendar_unavailable_reason=calendar_reason,
     )
     return TradeCheckResult(
         instrument=agent_decision.instrument,
@@ -91,6 +111,8 @@ def run_trade_check(
         week_start_equity=week_start_equity,
         agent_decision=agent_decision,
         safety=safety,
+        calendar_available=calendar_available,
+        calendar_reason=calendar_reason,
     )
 
 

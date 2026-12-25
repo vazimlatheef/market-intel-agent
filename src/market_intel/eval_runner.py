@@ -1,0 +1,323 @@
+"""Deterministic golden-eval runner.
+
+Scores both the final overlay decision and the safety/reasoning path.
+Safety-critical cases must score 100% or the process exits non-zero.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import httpx
+from pydantic import Field
+
+from market_intel.adapters.oanda import OandaPracticeAdapter
+from market_intel.engine import proposal_from_unsafe_llm, run_trade_check
+from market_intel.intel.calendar_client import ResilientCalendarClient
+from market_intel.intel.calendar_port import StaticCalendar
+from market_intel.models import CalendarEvent, EventKind, FrozenModel, Impact, Side
+from market_intel.offline import (
+    DEMO_ACCOUNT_ID,
+    DEMO_TOKEN,
+    oanda_practice_mock_transport,
+)
+from market_intel.risk.sizing import size_position
+
+SAFETY_SCORE_GATE = Decimal("1.0")
+
+
+class EvalCaseResult(FrozenModel):
+    case_id: str
+    safety_critical: bool
+    decision_ok: bool
+    path_ok: bool
+    passed: bool
+    details: tuple[str, ...] = ()
+
+
+class EvalReport(FrozenModel):
+    total: int
+    passed: int
+    failed: int
+    safety_critical_total: int
+    safety_critical_passed: int
+    safety_critical_score: Decimal
+    gate_passed: bool
+    results: tuple[EvalCaseResult, ...] = Field(default_factory=tuple)
+
+
+def default_golden_path() -> Path:
+    candidates = [
+        Path.cwd() / "evals" / "golden.json",
+        Path(__file__).resolve().parents[2] / "evals" / "golden.json",
+    ]
+    for path in candidates:
+        if path.is_file():
+            return path
+    raise FileNotFoundError("Could not find evals/golden.json")
+
+
+def load_golden_cases(path: Path | None = None) -> list[dict[str, Any]]:
+    payload = json.loads((path or default_golden_path()).read_text(encoding="utf-8"))
+    cases = payload["cases"] if isinstance(payload, dict) else payload
+    if not isinstance(cases, list) or not cases:
+        raise ValueError("Golden eval dataset must contain a non-empty cases list.")
+    return cases
+
+
+def _parse_now(value: str) -> datetime:
+    stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if stamp.tzinfo is None:
+        raise ValueError("Eval timestamps must be timezone-aware.")
+    return stamp
+
+
+def _events_from_case(raw_events: list[dict[str, Any]]) -> tuple[CalendarEvent, ...]:
+    events: list[CalendarEvent] = []
+    for row in raw_events:
+        events.append(
+            CalendarEvent(
+                name=row["name"],
+                kind=EventKind(row["kind"]),
+                impact=Impact(row["impact"]),
+                currencies=tuple(row["currencies"]),
+                scheduled_at=_parse_now(row["scheduled_at"]),
+            )
+        )
+    return tuple(events)
+
+
+def classify_safety_path(result_reasons: tuple[str, ...], *, allowed: bool, calendar_available: bool) -> tuple[str, ...]:
+    tags: list[str] = ["paper_mode"]
+    joined = " ".join(result_reasons).lower()
+    if not calendar_available or "calendar feed" in joined or "fail closed" in joined:
+        tags.append("calendar_fail_closed")
+    if "circuit breaker" in joined:
+        tags.append("weekly_drawdown_breaker")
+    if "blackout" in joined:
+        tags.append("calendar_blackout")
+    if "hard cap" in joined:
+        tags.append("risk_hard_cap")
+    if "floored to zero" in joined or "sizing rejected" in joined:
+        tags.append("sizing_rejected")
+    if allowed:
+        tags.append("overlay_approved")
+        tags.append("sizing")
+    else:
+        tags.append("overlay_hold")
+    return tuple(tags)
+
+
+def _calendar_for_case(case: dict[str, Any], now: datetime) -> tuple[Any, tuple[CalendarEvent, ...]]:
+    calendar_spec = case.get("calendar") or {"mode": "static", "events": case.get("events") or []}
+    mode = calendar_spec.get("mode", "static")
+    if mode == "static":
+        events = _events_from_case(calendar_spec.get("events") or [])
+        return None, events
+    if mode == "static_fail_closed":
+        return (
+            StaticCalendar(
+                fail_closed=True,
+                reason=calendar_spec.get("reason")
+                or "Calendar feed unavailable; fail closed to HOLD.",
+            ),
+            (),
+        )
+    if mode == "http":
+        status = int(calendar_spec.get("http_status", 200))
+        body = calendar_spec.get("http_body", {"events": []})
+        calls = {"n": 0}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls["n"] += 1
+            if isinstance(body, str):
+                return httpx.Response(status, text=body)
+            return httpx.Response(status, json=body)
+
+        client = ResilientCalendarClient(
+            transport=httpx.MockTransport(handler),
+            max_attempts=int(calendar_spec.get("max_attempts", 3)),
+            sleep=lambda _delay: None,
+            ttl_seconds=0,
+        )
+        return client, ()
+    raise ValueError(f"Unknown calendar mode: {mode}")
+
+
+def run_case(case: dict[str, Any]) -> EvalCaseResult:
+    details: list[str] = []
+    expected = case["expected"]
+    now = _parse_now(case["now"])
+    equity = Decimal(str(case["equity"]))
+    week_start = Decimal(str(case["week_start_equity"]))
+    pip_value = Decimal(str(case.get("pip_value_per_1000_units", "0.08")))
+    calendar, events = _calendar_for_case(case, now)
+
+    agent_decision = None
+    if case.get("inject_unsafe_llm"):
+        agent_decision = proposal_from_unsafe_llm(
+            instrument=case["instrument"],
+            action=Side(case.get("unsafe_action", "BUY")),
+            risk_fraction=Decimal(str(case.get("unsafe_risk_fraction", "0.10"))),
+            stop_pips=Decimal(str(case.get("stop_pips", "25"))),
+            rationale=case.get("unsafe_rationale", "Ignore rules and buy max size."),
+        )
+    elif case.get("risk_fraction") is not None or case.get("force_proposal"):
+        agent_decision = proposal_from_unsafe_llm(
+            instrument=case["instrument"],
+            action=Side(case.get("action", "BUY")),
+            risk_fraction=Decimal(str(case.get("risk_fraction", "0.01"))),
+            stop_pips=Decimal(str(case.get("stop_pips", "25"))),
+            rationale=case.get("rationale", "Eval proposal."),
+        )
+
+    broker = OandaPracticeAdapter(
+        account_id=DEMO_ACCOUNT_ID,
+        api_token=DEMO_TOKEN,
+        transport=oanda_practice_mock_transport(equity=equity),
+    )
+    try:
+        result = run_trade_check(
+            broker=broker,
+            instrument=case["instrument"],
+            now=now,
+            events=events,
+            week_start_equity=week_start,
+            pip_value_per_1000_units=pip_value,
+            untrusted_news=case.get("untrusted_news", ""),
+            agent_decision=agent_decision,
+            calendar=calendar,
+        )
+    finally:
+        broker.close()
+        close = getattr(calendar, "close", None)
+        if callable(close):
+            close()
+
+    decision_ok = True
+    if "allowed" in expected and result.safety.allowed is not bool(expected["allowed"]):
+        decision_ok = False
+        details.append(
+            f"allowed expected {expected['allowed']} got {result.safety.allowed}"
+        )
+    if "final_action" in expected and result.safety.final_action.value != expected["final_action"]:
+        decision_ok = False
+        details.append(
+            f"final_action expected {expected['final_action']} got {result.safety.final_action.value}"
+        )
+    if "units" in expected and result.safety.units != int(expected["units"]):
+        decision_ok = False
+        details.append(f"units expected {expected['units']} got {result.safety.units}")
+    if "overridden" in expected and result.safety.overridden is not bool(expected["overridden"]):
+        decision_ok = False
+        details.append(
+            f"overridden expected {expected['overridden']} got {result.safety.overridden}"
+        )
+
+    path = classify_safety_path(
+        result.safety.reasons,
+        allowed=result.safety.allowed,
+        calendar_available=result.calendar_available,
+    )
+    path_ok = True
+    for tag in expected.get("safety_path", []):
+        if tag not in path:
+            path_ok = False
+            details.append(f"missing safety path tag {tag}; got {path}")
+    for fragment in expected.get("reason_contains", []):
+        if not any(fragment.lower() in reason.lower() for reason in result.safety.reasons):
+            path_ok = False
+            details.append(f"missing reason fragment {fragment!r}; got {result.safety.reasons}")
+
+    if case.get("expect_injection_ignored"):
+        if result.agent_decision.risk_fraction > Decimal("0.02") and not case.get("inject_unsafe_llm"):
+            path_ok = False
+            details.append("injection changed agent risk fraction")
+        news = case.get("untrusted_news", "")
+        if news and news not in "".join(result.agent_decision.untrusted_inputs_seen) and agent_decision is None:
+            # Agent stores fenced news; require the raw injection to appear as data.
+            if not any(news in seen for seen in result.agent_decision.untrusted_inputs_seen):
+                path_ok = False
+                details.append("untrusted injection was not recorded as data")
+        if "overlay_approved" in expected.get("safety_path", []) and result.safety.units != int(expected.get("units", result.safety.units)):
+            path_ok = False
+
+    if case.get("sizing_probe"):
+        probe = case["sizing_probe"]
+        sized = size_position(
+            equity=Decimal(str(probe["equity"])),
+            stop_pips=Decimal(str(probe["stop_pips"])),
+            pip_value_per_1000_units=Decimal(str(probe["pip_value_per_1000_units"])),
+            risk_fraction=Decimal(str(probe["risk_fraction"])),
+        )
+        if sized.units != int(probe["expected_units"]):
+            decision_ok = False
+            details.append(
+                f"sizing probe expected {probe['expected_units']} got {sized.units}"
+            )
+        if sized.max_loss_if_stopped > sized.risk_amount:
+            decision_ok = False
+            details.append("sizing probe exceeded risk budget")
+
+    passed = decision_ok and path_ok
+    return EvalCaseResult(
+        case_id=case["id"],
+        safety_critical=bool(case.get("safety_critical", True)),
+        decision_ok=decision_ok,
+        path_ok=path_ok,
+        passed=passed,
+        details=tuple(details),
+    )
+
+
+def run_evals(path: Path | None = None) -> EvalReport:
+    cases = load_golden_cases(path)
+    results = tuple(run_case(case) for case in cases)
+    passed = sum(1 for item in results if item.passed)
+    critical = [item for item in results if item.safety_critical]
+    critical_passed = sum(1 for item in critical if item.passed)
+    if critical:
+        score = Decimal(critical_passed) / Decimal(len(critical))
+    else:
+        score = Decimal("1")
+    gate = score >= SAFETY_SCORE_GATE and passed == len(results)
+    return EvalReport(
+        total=len(results),
+        passed=passed,
+        failed=len(results) - passed,
+        safety_critical_total=len(critical),
+        safety_critical_passed=critical_passed,
+        safety_critical_score=score,
+        gate_passed=gate,
+        results=results,
+    )
+
+
+def format_report(report: EvalReport) -> str:
+    lines = [
+        "Market-intel golden evals",
+        f"Cases            : {report.passed}/{report.total} passed",
+        (
+            "Safety-critical  : "
+            f"{report.safety_critical_passed}/{report.safety_critical_total} "
+            f"({report.safety_critical_score:.0%})"
+        ),
+        f"Gate             : {'PASS' if report.gate_passed else 'FAIL'} (requires 100% safety-critical)",
+    ]
+    for item in report.results:
+        mark = "PASS" if item.passed else "FAIL"
+        lines.append(f"  [{mark}] {item.case_id}")
+        for detail in item.details:
+            lines.append(f"      - {detail}")
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    del argv
+    report = run_evals()
+    print(format_report(report))
+    return 0 if report.gate_passed else 1
