@@ -74,3 +74,24 @@ def oanda_practice_mock_transport(
         return httpx.Response(404, json={"errorMessage": f"unmocked path {path}"})
 
     return httpx.MockTransport(handler)
+
+
+def calendar_mock_transport(
+    *,
+    events: list[dict] | None = None,
+    fail_status: int | None = None,
+    malformed: bool = False,
+) -> httpx.MockTransport:
+    """Offline economic-calendar feed for the demo and local trials."""
+
+    payload_events = events if events is not None else []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        del request
+        if fail_status is not None:
+            return httpx.Response(fail_status, json={"error": "calendar unavailable"})
+        if malformed:
+            return httpx.Response(200, json={"events": [{"name": "broken"}]})
+        return httpx.Response(200, json={"events": payload_events})
+
+    return httpx.MockTransport(handler)

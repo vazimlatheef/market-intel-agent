@@ -115,6 +115,8 @@ def enforce_safety_overlay(
     events: Sequence[CalendarEvent],
     pip_value_per_1000_units: Decimal,
     paper_mode: bool = True,
+    calendar_available: bool = True,
+    calendar_unavailable_reason: str = "",
 ) -> SafetyDecision:
     """Override any proposal that violates paper, drawdown, calendar, or risk rules."""
 
@@ -123,6 +125,16 @@ def enforce_safety_overlay(
 
     reasons: list[str] = []
     wanted_trade = proposal.action in {Side.BUY, Side.SELL}
+
+    if calendar_available is not True:
+        reasons.append(
+            calendar_unavailable_reason
+            or (
+                "Calendar feed unavailable or malformed; fail closed to HOLD so a "
+                "HIGH-impact blackout cannot be bypassed."
+            )
+        )
+        return _hold(reasons=reasons, overridden=wanted_trade)
 
     if weekly_circuit_breaker_tripped(week_start_equity, equity):
         dd = weekly_drawdown_fraction(week_start_equity, equity)

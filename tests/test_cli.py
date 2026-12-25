@@ -1,27 +1,47 @@
-"""CLI demo covers the three Module 1 scenarios."""
+"""CLI demo covers Module 2 journal, metrics, and eval commands."""
 
 from market_intel.cli import main, run_demo
 
 
-def test_demo_exits_zero_and_prints_three_scenarios(capsys) -> None:
-    assert run_demo() == 0
+def test_demo_exits_zero_and_prints_module_2_scenarios(capsys) -> None:
+    assert run_demo(journal_file=":memory:") == 0
     output = capsys.readouterr().out
     assert "PAPER/PRACTICE ONLY" in output
     assert "Normal trade check" in output
     assert "HIGH-impact CPI blackout" in output
     assert "weekly drawdown halt" in output
+    assert "Calendar outage fail-closed" in output
     assert "units=500" in output
     assert "allowed=True" in output
     assert "allowed=False" in output
+    assert "duplicate_skipped=True" in output
+    assert "Journal expectancy metrics" in output
     assert "Demo complete." in output
 
 
-def test_cli_demo_command(capsys) -> None:
-    assert main(["demo"]) == 0
-    assert "Demo complete." in capsys.readouterr().out
+def test_cli_demo_command(capsys, tmp_path) -> None:
+    journal = tmp_path / "demo.db"
+    assert main(["demo", "--journal", str(journal)]) == 0
+    captured = capsys.readouterr().out
+    assert "Demo complete." in captured
+    assert journal.exists()
+    assert main(["metrics", "--journal", str(journal)]) == 0
+    metrics_out = capsys.readouterr().out
+    assert "Expectancy (R)" in metrics_out
+    assert "Weekly 5% breaker" in metrics_out
+
+
+def test_cli_eval_command(capsys) -> None:
+    assert main(["eval"]) == 0
+    output = capsys.readouterr().out
+    assert "Safety-critical" in output
+    assert "PASS" in output
 
 
 def test_cli_without_command_prints_help(capsys) -> None:
     assert main([]) == 1
     captured = capsys.readouterr()
-    assert "demo" in captured.out.lower() or "demo" in captured.err.lower()
+    text = (captured.out + captured.err).lower()
+    assert "demo" in text
+    assert "metrics" in text
+    assert "eval" in text

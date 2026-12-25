@@ -150,6 +150,23 @@ def test_overlay_overrides_llm_buy_during_drawdown_halt() -> None:
     assert halted.overridden is True
 
 
+def test_overlay_fail_closed_when_calendar_unavailable() -> None:
+    decision = enforce_safety_overlay(
+        _proposal(),
+        equity=Decimal("100"),
+        week_start_equity=Decimal("100"),
+        now=NOW,
+        events=(),
+        pip_value_per_1000_units=PIP,
+        calendar_available=False,
+        calendar_unavailable_reason="Calendar feed unavailable; fail closed to HOLD.",
+    )
+    assert decision.allowed is False
+    assert decision.final_action is Side.HOLD
+    assert decision.overridden is True
+    assert any("fail closed" in reason.lower() for reason in decision.reasons)
+
+
 def test_overlay_refuses_non_paper_mode() -> None:
     with pytest.raises(LiveTradingDisabledError):
         enforce_safety_overlay(

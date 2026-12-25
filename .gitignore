@@ -41,7 +41,11 @@ htmlcov/
 Thumbs.db
 
 # Local paper-trading artefacts (Module 2+)
+data/*.db
+data/*.sqlite
+data/*.sqlite3
 *.db
 *.sqlite
 *.sqlite3
+*.sqlite*
 logs/

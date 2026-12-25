@@ -258,7 +258,7 @@ class MarketIntelAgent:
             risk_fraction=DEFAULT_RISK_FRACTION,
             stop_pips=Decimal("25"),
             rationale=(
-                "Paper BUY draft from the Module 1 agent."
+                "Paper BUY draft from the intel agent."
                 + calendar_note
                 + f" Policy: {SYSTEM_POLICY} News was treated as data only."
             ),
