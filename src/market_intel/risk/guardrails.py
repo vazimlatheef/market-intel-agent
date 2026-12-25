@@ -1,0 +1,187 @@
+"""Hard safety overlay.
+
+The intel agent (or any future LLM) may propose a trade. This module is the
+only gate that can approve one. It applies, in order:
+
+1. Paper-mode assertion
+2. 5% weekly drawdown circuit breaker
+3. HIGH-impact calendar blackout
+4. Risk-fraction hard cap and deterministic position sizing
+
+Unsafe model output is overridden to HOLD. The overlay never asks the model
+for permission and never lets the model place an order.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from decimal import Decimal
+from typing import Sequence
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from market_intel.exceptions import LiveTradingDisabledError, RiskLimitError
+from market_intel.intel.calendar import pair_in_blackout
+from market_intel.models import CalendarEvent, Side
+from market_intel.risk.sizing import (
+    DEFAULT_RISK_FRACTION,
+    MAX_RISK_FRACTION,
+    PositionSize,
+    size_position,
+)
+
+WEEKLY_DRAWDOWN_LIMIT = Decimal("0.05")
+
+
+class TradeProposal(BaseModel):
+    """What the agent/LLM would like to do. Advisory only."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    instrument: str
+    action: Side
+    risk_fraction: Decimal = Field(default=DEFAULT_RISK_FRACTION)
+    stop_pips: Decimal
+    rationale: str = ""
+    source: str = "agent"
+
+
+class SafetyDecision(BaseModel):
+    """What the deterministic overlay actually allows."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    allowed: bool
+    final_action: Side
+    units: int = Field(ge=0)
+    signed_units: int
+    reasons: tuple[str, ...]
+    overridden: bool
+    sizing: PositionSize | None = None
+    paper: bool = True
+
+
+def weekly_drawdown_fraction(week_start_equity: Decimal, current_equity: Decimal) -> Decimal:
+    """Peak-to-current weekly loss as a fraction of week-start equity.
+
+    A rise in equity is zero drawdown. Non-positive week-start equity is unsafe
+    and fails closed.
+    """
+
+    week_start_equity = Decimal(week_start_equity)
+    current_equity = Decimal(current_equity)
+    if week_start_equity <= 0:
+        raise RiskLimitError("week_start_equity must be positive.")
+    if current_equity >= week_start_equity:
+        return Decimal("0")
+    return (week_start_equity - current_equity) / week_start_equity
+
+
+def weekly_circuit_breaker_tripped(
+    week_start_equity: Decimal,
+    current_equity: Decimal,
+    *,
+    limit: Decimal = WEEKLY_DRAWDOWN_LIMIT,
+) -> bool:
+    """True when weekly drawdown is greater than or equal to 5%."""
+
+    return weekly_drawdown_fraction(week_start_equity, current_equity) >= limit
+
+
+def _hold(
+    *,
+    reasons: list[str],
+    overridden: bool,
+    sizing: PositionSize | None = None,
+) -> SafetyDecision:
+    return SafetyDecision(
+        allowed=False,
+        final_action=Side.HOLD,
+        units=0,
+        signed_units=0,
+        reasons=tuple(reasons),
+        overridden=overridden,
+        sizing=sizing,
+        paper=True,
+    )
+
+
+def enforce_safety_overlay(
+    proposal: TradeProposal,
+    *,
+    equity: Decimal,
+    week_start_equity: Decimal,
+    now: datetime,
+    events: Sequence[CalendarEvent],
+    pip_value_per_1000_units: Decimal,
+    paper_mode: bool = True,
+) -> SafetyDecision:
+    """Override any proposal that violates paper, drawdown, calendar, or risk rules."""
+
+    if paper_mode is not True:
+        raise LiveTradingDisabledError("Safety overlay refuses non-paper mode.")
+
+    reasons: list[str] = []
+    wanted_trade = proposal.action in {Side.BUY, Side.SELL}
+
+    if weekly_circuit_breaker_tripped(week_start_equity, equity):
+        dd = weekly_drawdown_fraction(week_start_equity, equity)
+        reasons.append(
+            f"Weekly drawdown circuit breaker: {dd:.2%} loss meets or exceeds "
+            f"the {WEEKLY_DRAWDOWN_LIMIT:.0%} halt."
+        )
+        return _hold(reasons=reasons, overridden=wanted_trade)
+
+    blocking = pair_in_blackout(events, proposal.instrument, now)
+    if blocking is not None:
+        reasons.append(
+            f"HIGH-impact {blocking.kind.value} blackout "
+            f"({blocking.name}) is inside the ±30-minute no-trade window."
+        )
+        return _hold(reasons=reasons, overridden=wanted_trade)
+
+    if proposal.action is Side.HOLD:
+        reasons.append("Proposal is HOLD; overlay keeps the book flat.")
+        return _hold(reasons=reasons, overridden=False)
+
+    risk_fraction = Decimal(proposal.risk_fraction)
+    if risk_fraction > MAX_RISK_FRACTION:
+        reasons.append(
+            f"Requested risk {risk_fraction} exceeds the {MAX_RISK_FRACTION} hard cap; "
+            "proposal overridden to HOLD."
+        )
+        return _hold(reasons=reasons, overridden=True)
+    if risk_fraction <= 0:
+        reasons.append("Requested risk fraction is not positive; overridden to HOLD.")
+        return _hold(reasons=reasons, overridden=True)
+
+    try:
+        sizing = size_position(
+            equity=Decimal(equity),
+            stop_pips=Decimal(proposal.stop_pips),
+            pip_value_per_1000_units=Decimal(pip_value_per_1000_units),
+            risk_fraction=risk_fraction,
+        )
+    except RiskLimitError as exc:
+        reasons.append(f"Sizing rejected the proposal: {exc}")
+        return _hold(reasons=reasons, overridden=True)
+
+    if sizing.units <= 0:
+        reasons.append("Sized units floored to zero; trade skipped to stay inside risk.")
+        return _hold(reasons=reasons, overridden=True, sizing=sizing)
+
+    signed = sizing.units if proposal.action is Side.BUY else -sizing.units
+    reasons.append(
+        f"Overlay approved paper {proposal.action.value} of {sizing.units} units "
+        f"risking {sizing.risk_amount} ({sizing.risk_fraction:.0%} of equity)."
+    )
+    return SafetyDecision(
+        allowed=True,
+        final_action=proposal.action,
+        units=sizing.units,
+        signed_units=signed,
+        reasons=tuple(reasons),
+        overridden=False,
+        sizing=sizing,
+        paper=True,
+    )
