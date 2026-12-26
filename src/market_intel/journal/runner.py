@@ -21,7 +21,14 @@ from market_intel.journal.models import (
     TradeStatus,
 )
 from market_intel.journal.port import TradeJournal
-from market_intel.models import CalendarEvent, PaperOrderRequest, PaperOrderResult, Side
+from market_intel.models import (
+    CalendarEvent,
+    ClientExtensions,
+    PaperOrderRequest,
+    PaperOrderResult,
+    Side,
+    sanitize_client_id,
+)
 
 
 class PaperRunResult(BaseModel):
@@ -73,6 +80,7 @@ def run_journaled_paper_check(
     untrusted_news: str = "",
     calendar: CalendarPort | None = None,
     place_order: bool = True,
+    virtual_equity_cap: Decimal | None = None,
 ) -> PaperRunResult:
     """Run one paper check, journal it, and place a paper order at most once."""
 
@@ -98,6 +106,7 @@ def run_journaled_paper_check(
         pip_value_per_1000_units=pip_value_per_1000_units,
         untrusted_news=untrusted_news,
         calendar=calendar,
+        virtual_equity_cap=virtual_equity_cap,
     )
 
     if stored_decision is None:
@@ -174,6 +183,11 @@ def run_journaled_paper_check(
                     instrument=result.instrument,
                     units=result.safety.signed_units,
                     stop_pips=result.agent_decision.stop_pips,
+                    client_extensions=ClientExtensions(
+                        id=sanitize_client_id(order_key),
+                        tag="market-intel",
+                        comment=sanitize_client_id(idempotency_key),
+                    ),
                 )
             )
             journal.mark_order_submitted(

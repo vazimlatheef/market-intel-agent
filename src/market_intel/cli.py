@@ -6,10 +6,12 @@
     python -m market_intel.cli intel
     python -m market_intel.cli traces
     python -m market_intel.cli webhook
+    python -m market_intel.cli oanda-probe
 
 Runs offline paper scenarios with SQLite journaling, prints expectancy
 metrics, executes the golden eval suite, and can run a mocked LLM intel
-loop with tracing. No live orders.
+loop with tracing. `oanda-probe` is a read-only practice snapshot.
+No live orders.
 """
 
 from __future__ import annotations
@@ -52,6 +54,7 @@ from market_intel.offline_llm import (
     OFFLINE_PRIMARY_MODEL,
     llm_mock_transport,
 )
+from market_intel.probe import run_oanda_probe
 from market_intel.engine import TradeCheckResult
 from market_intel.webhook.handler import handle_tradingview_webhook
 
@@ -474,7 +477,7 @@ def run_webhook_command(
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="market_intel",
-        description="Paper-only market intelligence CLI (Module 3).",
+        description="Paper-only market intelligence CLI (Module 4).",
     )
     sub = parser.add_subparsers(dest="command")
     demo = sub.add_parser("demo", help="Run the offline paper demo with SQLite journaling.")
@@ -503,6 +506,10 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Secret presented by the caller (defaults to the expected secret).",
     )
+    sub.add_parser(
+        "oanda-probe",
+        help="Read-only OANDA practice snapshot: account, quote, candles, overlay.",
+    )
     return parser
 
 
@@ -526,6 +533,8 @@ def main(argv: list[str] | None = None) -> int:
             secret=args.secret,
             provided_secret=args.provided_secret,
         )
+    if args.command == "oanda-probe":
+        return run_oanda_probe()
     parser.print_help()
     return 1
 

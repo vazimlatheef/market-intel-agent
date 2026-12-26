@@ -6,7 +6,9 @@ only gate that can approve one. It applies, in order:
 1. Paper-mode assertion
 2. 5% weekly drawdown circuit breaker
 3. HIGH-impact calendar blackout
-4. Risk-fraction hard cap and deterministic position sizing
+4. Market-open (`tradeable`) and max-spread execution guards
+5. Risk-fraction hard cap and deterministic position sizing
+   (optional virtual equity cap for practice-account learning)
 
 Unsafe model output is overridden to HOLD. The overlay never asks the model
 for permission and never lets the model place an order.
@@ -31,6 +33,7 @@ from market_intel.risk.sizing import (
 )
 
 WEEKLY_DRAWDOWN_LIMIT = Decimal("0.05")
+DEFAULT_MAX_SPREAD_PIPS = Decimal("3.0")
 
 
 class TradeProposal(BaseModel):
@@ -106,6 +109,21 @@ def _hold(
     )
 
 
+def effective_sizing_equity(
+    broker_equity: Decimal,
+    virtual_equity_cap: Decimal | None = None,
+) -> Decimal:
+    """Cap practice-account equity so demo balances cannot inflate size."""
+
+    broker_equity = Decimal(broker_equity)
+    if virtual_equity_cap is None:
+        return broker_equity
+    cap = Decimal(virtual_equity_cap)
+    if cap <= 0:
+        raise RiskLimitError(f"virtual_equity_cap must be positive, got {cap}.")
+    return min(broker_equity, cap)
+
+
 def enforce_safety_overlay(
     proposal: TradeProposal,
     *,
@@ -117,6 +135,10 @@ def enforce_safety_overlay(
     paper_mode: bool = True,
     calendar_available: bool = True,
     calendar_unavailable_reason: str = "",
+    tradeable: bool = True,
+    spread_pips: Decimal | None = None,
+    max_spread_pips: Decimal = DEFAULT_MAX_SPREAD_PIPS,
+    virtual_equity_cap: Decimal | None = None,
 ) -> SafetyDecision:
     """Override any proposal that violates paper, drawdown, calendar, or risk rules."""
 
@@ -152,6 +174,26 @@ def enforce_safety_overlay(
         )
         return _hold(reasons=reasons, overridden=wanted_trade)
 
+    if wanted_trade and tradeable is not True:
+        reasons.append(
+            "Market-open guard: instrument is not tradeable "
+            "(weekend, holiday, or session close); entry blocked."
+        )
+        return _hold(reasons=reasons, overridden=True)
+
+    if wanted_trade and spread_pips is not None:
+        live_spread = Decimal(spread_pips)
+        cap = Decimal(max_spread_pips)
+        if cap <= 0:
+            reasons.append("Max spread cap is not positive; fail closed to HOLD.")
+            return _hold(reasons=reasons, overridden=True)
+        if live_spread > cap:
+            reasons.append(
+                f"Max spread guard: live spread {live_spread} pips exceeds "
+                f"the {cap} pip cap; entry blocked."
+            )
+            return _hold(reasons=reasons, overridden=True)
+
     if proposal.action is Side.HOLD:
         reasons.append("Proposal is HOLD; overlay keeps the book flat.")
         return _hold(reasons=reasons, overridden=False)
@@ -168,8 +210,9 @@ def enforce_safety_overlay(
         return _hold(reasons=reasons, overridden=True)
 
     try:
+        sizing_equity = effective_sizing_equity(Decimal(equity), virtual_equity_cap)
         sizing = size_position(
-            equity=Decimal(equity),
+            equity=sizing_equity,
             stop_pips=Decimal(proposal.stop_pips),
             pip_value_per_1000_units=Decimal(pip_value_per_1000_units),
             risk_fraction=risk_fraction,
@@ -183,9 +226,16 @@ def enforce_safety_overlay(
         return _hold(reasons=reasons, overridden=True, sizing=sizing)
 
     signed = sizing.units if proposal.action is Side.BUY else -sizing.units
+    cap_note = ""
+    if virtual_equity_cap is not None:
+        cap_note = (
+            f" Virtual equity cap {Decimal(virtual_equity_cap)} applied; "
+            f"effective equity {sizing.equity}."
+        )
     reasons.append(
         f"Overlay approved paper {proposal.action.value} of {sizing.units} units "
         f"risking {sizing.risk_amount} ({sizing.risk_fraction:.0%} of equity)."
+        f"{cap_note}"
     )
     return SafetyDecision(
         allowed=True,

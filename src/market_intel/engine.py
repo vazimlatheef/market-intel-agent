@@ -17,8 +17,13 @@ from market_intel.adapters.base import BrokerAdapter
 from market_intel.intel.agent import MarketIntelAgent, MarketIntelDecision, ReadOnlyToolbox
 from market_intel.intel.calendar import BLACKOUT_WINDOW
 from market_intel.intel.calendar_port import CalendarPort
-from market_intel.models import CalendarEvent, Quote, Side
-from market_intel.risk.guardrails import SafetyDecision, TradeProposal, enforce_safety_overlay
+from market_intel.models import CalendarEvent, Quote, Side, spread_in_pips
+from market_intel.risk.guardrails import (
+    DEFAULT_MAX_SPREAD_PIPS,
+    SafetyDecision,
+    TradeProposal,
+    enforce_safety_overlay,
+)
 
 
 class TradeCheckResult(BaseModel):
@@ -45,6 +50,8 @@ def run_trade_check(
     untrusted_news: str = "",
     agent_decision: MarketIntelDecision | None = None,
     calendar: CalendarPort | None = None,
+    virtual_equity_cap: Decimal | None = None,
+    max_spread_pips: Decimal = DEFAULT_MAX_SPREAD_PIPS,
 ) -> TradeCheckResult:
     """Run one offline/paper trade check.
 
@@ -103,6 +110,10 @@ def run_trade_check(
         paper_mode=broker.paper_mode,
         calendar_available=calendar_available,
         calendar_unavailable_reason=calendar_reason,
+        tradeable=quote.tradeable,
+        spread_pips=spread_in_pips(quote),
+        max_spread_pips=max_spread_pips,
+        virtual_equity_cap=virtual_equity_cap,
     )
     return TradeCheckResult(
         instrument=agent_decision.instrument,

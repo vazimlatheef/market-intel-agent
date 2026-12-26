@@ -48,6 +48,7 @@ def test_cli_without_command_prints_help(capsys) -> None:
     assert "intel" in text
     assert "traces" in text
     assert "webhook" in text
+    assert "oanda-probe" in text
 
 
 def test_cli_intel_traces_and_webhook(capsys, tmp_path) -> None:
