@@ -45,3 +45,23 @@ def test_cli_without_command_prints_help(capsys) -> None:
     assert "demo" in text
     assert "metrics" in text
     assert "eval" in text
+    assert "intel" in text
+    assert "traces" in text
+    assert "webhook" in text
+
+
+def test_cli_intel_traces_and_webhook(capsys, tmp_path) -> None:
+    journal = tmp_path / "intel.db"
+    assert main(["intel", "--journal", str(journal)]) == 0
+    intel_out = capsys.readouterr().out
+    assert "PAPER/PRACTICE ONLY" in intel_out
+    assert "Intel run complete." in intel_out
+    assert "Prompt hash" in intel_out
+    assert main(["traces", "--journal", str(journal)]) == 0
+    traces_out = capsys.readouterr().out
+    assert "Market-intel traces" in traces_out
+    assert "Total estimated cost USD" in traces_out
+    assert main(["webhook", "--journal", str(journal)]) == 0
+    webhook_out = capsys.readouterr().out
+    assert "TradingView paper webhook" in webhook_out
+    assert "Accepted     : True" in webhook_out

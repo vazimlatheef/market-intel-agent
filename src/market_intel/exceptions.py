@@ -15,3 +15,19 @@ class LiveTradingDisabledError(MarketIntelError):
 
 class SchemaValidationError(MarketIntelError):
     """Model output failed Pydantic validation and must be discarded."""
+
+
+class LLMTransientError(MarketIntelError):
+    """Timeout, 429, or 5xx from the LLM provider. Eligible for fallback."""
+
+
+class LLMPermanentError(MarketIntelError):
+    """Non-retryable LLM failure (auth, malformed request, 4xx)."""
+
+
+class BudgetExceededError(MarketIntelError):
+    """A hard per-run token, cost, step, or latency cap was exceeded."""
+
+
+class WebhookAuthError(MarketIntelError):
+    """TradingView webhook shared-secret check failed."""

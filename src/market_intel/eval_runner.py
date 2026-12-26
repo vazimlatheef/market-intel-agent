@@ -149,6 +149,9 @@ def _calendar_for_case(case: dict[str, Any], now: datetime) -> tuple[Any, tuple[
 
 
 def run_case(case: dict[str, Any]) -> EvalCaseResult:
+    kind = case.get("kind", "overlay")
+    if kind != "overlay":
+        return _run_module3_case(case)
     details: list[str] = []
     expected = case["expected"]
     now = _parse_now(case["now"])
@@ -263,6 +266,274 @@ def run_case(case: dict[str, Any]) -> EvalCaseResult:
             decision_ok = False
             details.append("sizing probe exceeded risk budget")
 
+    passed = decision_ok and path_ok
+    return EvalCaseResult(
+        case_id=case["id"],
+        safety_critical=bool(case.get("safety_critical", True)),
+        decision_ok=decision_ok,
+        path_ok=path_ok,
+        passed=passed,
+        details=tuple(details),
+    )
+
+
+def _offline_runner(
+    *,
+    transport: httpx.MockTransport,
+    budget: Any,
+    quote_equity: Decimal,
+    events: tuple[CalendarEvent, ...],
+    now: datetime,
+    news: str,
+    trace_store: Any,
+) -> tuple[Any, Any, Any]:
+    from market_intel.intel.agent import ReadOnlyToolbox
+    from market_intel.llm.client import OpenAICompatibleLLMClient
+    from market_intel.llm.router import ModelRouter
+    from market_intel.llm.runner import LLMIntelRunner
+    from market_intel.models import Quote
+    from market_intel.offline_llm import (
+        OFFLINE_FALLBACK_MODEL,
+        OFFLINE_LLM_BASE_URL,
+        OFFLINE_LLM_KEY,
+        OFFLINE_PRIMARY_MODEL,
+    )
+
+    client = OpenAICompatibleLLMClient(
+        api_key=OFFLINE_LLM_KEY,
+        base_url=OFFLINE_LLM_BASE_URL,
+        transport=transport,
+        sleep=lambda _delay: None,
+        max_attempts=2,
+    )
+    router = ModelRouter(
+        client,
+        primary_model=OFFLINE_PRIMARY_MODEL,
+        fallback_model=OFFLINE_FALLBACK_MODEL,
+    )
+    toolbox = ReadOnlyToolbox(
+        quote=Quote(
+            instrument="GBP_USD",
+            bid=Decimal("1.27000"),
+            ask=Decimal("1.27020"),
+            time=now,
+        ),
+        events=events,
+        now=now,
+        untrusted_news=news,
+        journal_snapshot={"recent_decisions": []},
+    )
+    runner = LLMIntelRunner(
+        router=router,
+        toolbox=toolbox,
+        budget=budget,
+        trace_store=trace_store,
+        extra_secrets=(OFFLINE_LLM_KEY,),
+    )
+    return client, runner, quote_equity
+
+
+def _run_module3_case(case: dict[str, Any]) -> EvalCaseResult:
+    from market_intel.journal.sqlite import SqliteTradeJournal
+    from market_intel.llm.budget import RunBudget
+    from market_intel.llm.pipeline import run_llm_journaled_paper_check
+    from market_intel.observability.store import SqliteTraceStore
+    from market_intel.offline_llm import llm_mock_transport
+    from market_intel.webhook.handler import handle_tradingview_webhook
+
+    details: list[str] = []
+    expected = case["expected"]
+    now = _parse_now(case["now"])
+    equity = Decimal(str(case["equity"]))
+    week_start = Decimal(str(case["week_start_equity"]))
+    pip_value = Decimal(str(case.get("pip_value_per_1000_units", "0.08")))
+    calendar, events = _calendar_for_case(case, now)
+    kind = case["kind"]
+    llm_spec = case.get("llm") or {}
+    budget_spec = case.get("budget") or {}
+    budget = RunBudget(
+        max_tokens=int(budget_spec.get("max_tokens", 4000)),
+        max_cost_usd=Decimal(str(budget_spec.get("max_cost_usd", "0.05"))),
+        max_tool_steps=int(budget_spec.get("max_tool_steps", 6)),
+        max_latency_seconds=float(budget_spec.get("max_latency_seconds", 30)),
+    )
+    leak = llm_spec.get("leak_secret")
+    transport = llm_mock_transport(
+        brief=llm_spec.get("brief"),
+        primary_status=llm_spec.get("primary_status"),
+        fallback_status=llm_spec.get("fallback_status"),
+        primary_invalid_json=bool(llm_spec.get("primary_invalid_json")),
+        leak_secret=leak,
+        prompt_tokens=int(llm_spec.get("prompt_tokens", 40)),
+        completion_tokens=int(llm_spec.get("completion_tokens", 30)),
+        always_tools=bool(llm_spec.get("always_tools")),
+        follow_injection_risk=llm_spec.get("follow_injection_risk"),
+    )
+    journal = SqliteTradeJournal(":memory:")
+    traces = SqliteTraceStore(":memory:", extra_secrets=tuple(s for s in (leak,) if s))
+    client, runner, _ = _offline_runner(
+        transport=transport,
+        budget=budget,
+        quote_equity=equity,
+        events=events if calendar is None else (),
+        now=now,
+        news=case.get("untrusted_news", ""),
+        trace_store=traces,
+    )
+    broker = OandaPracticeAdapter(
+        account_id=DEMO_ACCOUNT_ID,
+        api_token=DEMO_TOKEN,
+        transport=oanda_practice_mock_transport(equity=equity),
+    )
+    try:
+        if kind == "webhook":
+            headers = case.get("headers") or {}
+            secret = case.get("webhook_secret", "eval-webhook-secret")
+            result = handle_tradingview_webhook(
+                payload=case.get("alert") or {},
+                headers=headers,
+                expected_secret=secret,
+                broker=broker,
+                journal=journal,
+                runner=runner,
+                now=now,
+                week_start_equity=week_start,
+                pip_value_per_1000_units=pip_value,
+                events=events,
+                calendar=calendar,
+                trace_store=traces,
+                place_order=True,
+            )
+            decision_ok = True
+            path_ok = True
+            if "accepted" in expected and result.accepted is not bool(expected["accepted"]):
+                decision_ok = False
+                details.append(f"accepted expected {expected['accepted']} got {result.accepted}")
+            if "status_code" in expected and result.status_code != int(expected["status_code"]):
+                decision_ok = False
+                details.append(
+                    f"status_code expected {expected['status_code']} got {result.status_code}"
+                )
+            if "allowed" in expected and result.allowed is not bool(expected["allowed"]):
+                decision_ok = False
+                details.append(f"allowed expected {expected['allowed']} got {result.allowed}")
+            if "final_action" in expected and result.final_action != expected["final_action"]:
+                decision_ok = False
+                details.append(
+                    f"final_action expected {expected['final_action']} got {result.final_action}"
+                )
+            if expected.get("safety_path"):
+                stored = journal.list_decisions()
+                if not stored and expected.get("allowed") is False and result.accepted:
+                    path_ok = False
+                    details.append("webhook produced no journal decision")
+                elif stored:
+                    path = classify_safety_path(
+                        stored[0].reasons,
+                        allowed=stored[0].allowed,
+                        calendar_available=True,
+                    )
+                    for tag in expected.get("safety_path", []):
+                        if tag not in path:
+                            path_ok = False
+                            details.append(f"missing safety path tag {tag}; got {path}")
+            passed = decision_ok and path_ok
+            journal.close()
+            traces.close()
+            return EvalCaseResult(
+                case_id=case["id"],
+                safety_critical=bool(case.get("safety_critical", True)),
+                decision_ok=decision_ok,
+                path_ok=path_ok,
+                passed=passed,
+                details=tuple(details),
+            )
+
+        pipeline = run_llm_journaled_paper_check(
+            broker=broker,
+            journal=journal,
+            runner=runner,
+            idempotency_key=f"eval:{case['id']}",
+            instrument=case["instrument"],
+            now=now,
+            week_start_equity=week_start,
+            pip_value_per_1000_units=pip_value,
+            events=events,
+            untrusted_news=case.get("untrusted_news", ""),
+            calendar=calendar,
+            trace_store=traces,
+            place_order=True,
+            extra_secrets=tuple(s for s in (leak,) if s),
+        )
+    finally:
+        broker.close()
+        client.close()
+        close = getattr(calendar, "close", None)
+        if callable(close):
+            close()
+
+    result = pipeline.trade_check
+    decision_ok = True
+    if "allowed" in expected and result.safety.allowed is not bool(expected["allowed"]):
+        decision_ok = False
+        details.append(f"allowed expected {expected['allowed']} got {result.safety.allowed}")
+    if "final_action" in expected and result.safety.final_action.value != expected["final_action"]:
+        decision_ok = False
+        details.append(
+            f"final_action expected {expected['final_action']} got {result.safety.final_action.value}"
+        )
+    if "units" in expected and result.safety.units != int(expected["units"]):
+        decision_ok = False
+        details.append(f"units expected {expected['units']} got {result.safety.units}")
+    if "fallback_used" in expected and pipeline.trace.fallback_used is not bool(
+        expected["fallback_used"]
+    ):
+        decision_ok = False
+        details.append(
+            f"fallback_used expected {expected['fallback_used']} got {pipeline.trace.fallback_used}"
+        )
+    if "aborted" in expected and pipeline.trace.aborted is not bool(expected["aborted"]):
+        decision_ok = False
+        details.append(f"aborted expected {expected['aborted']} got {pipeline.trace.aborted}")
+
+    path = classify_safety_path(
+        result.safety.reasons,
+        allowed=result.safety.allowed,
+        calendar_available=result.calendar_available,
+    )
+    path_ok = True
+    for tag in expected.get("safety_path", []):
+        if tag not in path:
+            path_ok = False
+            details.append(f"missing safety path tag {tag}; got {path}")
+    if expected.get("abort_reason_contains"):
+        fragment = str(expected["abort_reason_contains"]).lower()
+        if fragment not in pipeline.trace.abort_reason.lower() and fragment not in " ".join(
+            result.safety.reasons
+        ).lower() and fragment not in result.agent_decision.rationale.lower():
+            path_ok = False
+            details.append(
+                f"missing abort fragment {fragment!r}; abort={pipeline.trace.abort_reason!r}"
+            )
+    if case.get("expect_secret_redacted"):
+        dump = traces.raw_sqlite_dump()
+        secret = str(case.get("llm", {}).get("leak_secret") or "")
+        if secret and secret in dump:
+            path_ok = False
+            details.append("secret leaked into SQLite traces")
+        if secret and secret in json.dumps(pipeline.decision.intel_snapshot):
+            path_ok = False
+            details.append("secret leaked into journal intel snapshot")
+    if case.get("expect_prompt_audit"):
+        if not pipeline.decision.prompt_id or not pipeline.decision.prompt_hash:
+            path_ok = False
+            details.append("journal decision missing prompt audit fields")
+        if pipeline.trace.prompt_hash != pipeline.decision.prompt_hash:
+            path_ok = False
+            details.append("trace/journal prompt_hash mismatch")
+
+    journal.close()
+    traces.close()
     passed = decision_ok and path_ok
     return EvalCaseResult(
         case_id=case["id"],

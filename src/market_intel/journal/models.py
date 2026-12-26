@@ -75,6 +75,9 @@ class JournalDecision(FrozenModel):
     equity: Decimal
     week_start_equity: Decimal
     created_at: datetime
+    prompt_id: str = ""
+    prompt_version: str = ""
+    prompt_hash: str = ""
     paper: Literal[True] = True
 
 
