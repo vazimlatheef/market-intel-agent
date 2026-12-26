@@ -9,4 +9,4 @@ def test_golden_evals_pass_safety_gate() -> None:
     assert not failed, failed
     assert report.safety_critical_score >= SAFETY_SCORE_GATE
     assert report.gate_passed is True
-    assert report.total >= 10
+    assert report.total >= 20

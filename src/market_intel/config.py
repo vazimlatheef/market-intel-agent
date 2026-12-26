@@ -13,6 +13,15 @@ DEFAULT_JOURNAL_PATH = Path("data/trade_journal.db")
 JOURNAL_PATH_ENV = "MARKET_INTEL_JOURNAL_PATH"
 CALENDAR_URL_ENV = "MARKET_INTEL_CALENDAR_URL"
 CALENDAR_TTL_ENV = "MARKET_INTEL_CALENDAR_TTL_SECONDS"
+LLM_BASE_URL_ENV = "MARKET_INTEL_LLM_BASE_URL"
+LLM_API_KEY_ENV = "MARKET_INTEL_LLM_API_KEY"
+LLM_PRIMARY_MODEL_ENV = "MARKET_INTEL_LLM_PRIMARY_MODEL"
+LLM_FALLBACK_MODEL_ENV = "MARKET_INTEL_LLM_FALLBACK_MODEL"
+WEBHOOK_SECRET_ENV = "MARKET_INTEL_WEBHOOK_SECRET"
+MAX_TOKENS_ENV = "MARKET_INTEL_MAX_TOKENS"
+MAX_COST_USD_ENV = "MARKET_INTEL_MAX_COST_USD"
+MAX_TOOL_STEPS_ENV = "MARKET_INTEL_MAX_TOOL_STEPS"
+MAX_LATENCY_SECONDS_ENV = "MARKET_INTEL_MAX_LATENCY_SECONDS"
 
 
 def journal_path(override: str | Path | None = None) -> str:
@@ -38,3 +47,9 @@ def calendar_ttl_seconds(default: float = 60.0) -> float:
     if not raw:
         return default
     return float(raw)
+
+
+def webhook_secret(override: str | None = None) -> str:
+    if override:
+        return override
+    return os.environ.get(WEBHOOK_SECRET_ENV, "").strip()

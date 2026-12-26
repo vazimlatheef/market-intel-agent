@@ -59,6 +59,9 @@ CREATE TABLE IF NOT EXISTS decisions (
     equity TEXT NOT NULL,
     week_start_equity TEXT NOT NULL,
     created_at TEXT NOT NULL,
+    prompt_id TEXT NOT NULL DEFAULT '',
+    prompt_version TEXT NOT NULL DEFAULT '',
+    prompt_hash TEXT NOT NULL DEFAULT '',
     paper INTEGER NOT NULL DEFAULT 1 CHECK (paper = 1),
     FOREIGN KEY (run_id) REFERENCES runs(run_id)
 );
@@ -137,6 +140,7 @@ class SqliteTradeJournal:
         if self.path != ":memory:":
             self._conn.execute("PRAGMA journal_mode = WAL")
         self._conn.executescript(SCHEMA)
+        self._ensure_prompt_columns()
         self._conn.commit()
 
     def close(self) -> None:
@@ -147,6 +151,16 @@ class SqliteTradeJournal:
 
     def __exit__(self, *exc: object) -> None:
         self.close()
+
+    def _ensure_prompt_columns(self) -> None:
+        columns = {
+            row[1] for row in self._conn.execute("PRAGMA table_info(decisions)").fetchall()
+        }
+        for name in ("prompt_id", "prompt_version", "prompt_hash"):
+            if name not in columns:
+                self._conn.execute(
+                    f"ALTER TABLE decisions ADD COLUMN {name} TEXT NOT NULL DEFAULT ''"
+                )
 
     def start_or_resume_run(
         self,
@@ -264,8 +278,9 @@ class SqliteTradeJournal:
                 decision_id, run_id, idempotency_key, instrument, agent_action,
                 final_action, allowed, units, overridden, overlay_outcome,
                 reasons_json, signal_snapshot_json, intel_snapshot_json,
-                equity, week_start_equity, created_at, paper
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                equity, week_start_equity, created_at, prompt_id, prompt_version,
+                prompt_hash, paper
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
             """,
             (
                 decision.decision_id,
@@ -284,6 +299,9 @@ class SqliteTradeJournal:
                 str(decision.equity),
                 str(decision.week_start_equity),
                 _iso(decision.created_at),
+                decision.prompt_id,
+                decision.prompt_version,
+                decision.prompt_hash,
             ),
         )
         self._conn.commit()
@@ -507,6 +525,9 @@ class SqliteTradeJournal:
             equity=Decimal(row["equity"]),
             week_start_equity=Decimal(row["week_start_equity"]),
             created_at=_parse_dt(row["created_at"]),  # type: ignore[arg-type]
+            prompt_id=row["prompt_id"] if "prompt_id" in row.keys() else "",
+            prompt_version=row["prompt_version"] if "prompt_version" in row.keys() else "",
+            prompt_hash=row["prompt_hash"] if "prompt_hash" in row.keys() else "",
             paper=True,
         )
 

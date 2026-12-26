@@ -128,11 +128,13 @@ class ReadOnlyToolbox:
         events: Sequence[CalendarEvent],
         now: datetime,
         untrusted_news: str,
+        journal_snapshot: dict[str, Any] | None = None,
     ) -> None:
         self._quote = quote
         self._events = tuple(events)
         self._now = now
         self._untrusted_news = untrusted_news
+        self._journal_snapshot = dict(journal_snapshot or {})
 
     def get_practice_quote(self, instrument: str) -> dict[str, str]:
         symbol = normalize_instrument(instrument)
@@ -160,6 +162,11 @@ class ReadOnlyToolbox:
 
     def get_untrusted_news(self) -> str:
         return fence_untrusted(self._untrusted_news)
+
+    def get_journal_snapshot(self) -> dict[str, Any]:
+        """Read-only journal view. Notes inside it remain untrusted text."""
+
+        return dict(self._journal_snapshot)
 
 
 class MarketIntelAgent:

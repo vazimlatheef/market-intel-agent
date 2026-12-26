@@ -6,6 +6,9 @@ but never place orders or bypass safety limits.
 
 Module 2 adds a SQLite trade journal with resumable idempotent paper runs,
 a resilient economic-calendar client, expectancy metrics, and golden evals.
+
+Module 3 adds an OpenAI-compatible LLM runner, versioned prompts, model
+routing/fallback, token/cost/latency traces, and paper-only TradingView intake.
 """
 
 from market_intel.exceptions import LiveTradingDisabledError, MarketIntelError, RiskLimitError
@@ -16,4 +19,4 @@ __all__ = [
     "RiskLimitError",
 ]
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
