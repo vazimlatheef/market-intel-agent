@@ -22,6 +22,11 @@ MAX_TOKENS_ENV = "MARKET_INTEL_MAX_TOKENS"
 MAX_COST_USD_ENV = "MARKET_INTEL_MAX_COST_USD"
 MAX_TOOL_STEPS_ENV = "MARKET_INTEL_MAX_TOOL_STEPS"
 MAX_LATENCY_SECONDS_ENV = "MARKET_INTEL_MAX_LATENCY_SECONDS"
+OANDA_API_TOKEN_ENV = "OANDA_API_TOKEN"
+OANDA_ACCOUNT_ID_ENV = "OANDA_ACCOUNT_ID"
+OANDA_ENVIRONMENT_ENV = "OANDA_ENVIRONMENT"
+VIRTUAL_EQUITY_CAP_ENV = "MARKET_INTEL_VIRTUAL_EQUITY_CAP"
+MAX_SPREAD_PIPS_ENV = "MARKET_INTEL_MAX_SPREAD_PIPS"
 
 
 def journal_path(override: str | Path | None = None) -> str:
@@ -53,3 +58,23 @@ def webhook_secret(override: str | None = None) -> str:
     if override:
         return override
     return os.environ.get(WEBHOOK_SECRET_ENV, "").strip()
+
+
+def oanda_api_token() -> str:
+    return os.environ.get(OANDA_API_TOKEN_ENV, "").strip()
+
+
+def oanda_account_id() -> str:
+    return os.environ.get(OANDA_ACCOUNT_ID_ENV, "").strip()
+
+
+def oanda_environment() -> str:
+    return os.environ.get(OANDA_ENVIRONMENT_ENV, "practice").strip().lower() or "practice"
+
+
+def virtual_equity_cap() -> str:
+    return os.environ.get(VIRTUAL_EQUITY_CAP_ENV, "").strip()
+
+
+def max_spread_pips() -> str:
+    return os.environ.get(MAX_SPREAD_PIPS_ENV, "").strip()

@@ -15,17 +15,28 @@ from typing import Any
 import httpx
 from pydantic import Field
 
-from market_intel.adapters.oanda import OandaPracticeAdapter
+from market_intel.adapters.oanda import OandaPracticeAdapter, build_market_order_payload
 from market_intel.engine import proposal_from_unsafe_llm, run_trade_check
 from market_intel.intel.calendar_client import ResilientCalendarClient
 from market_intel.intel.calendar_port import StaticCalendar
-from market_intel.models import CalendarEvent, EventKind, FrozenModel, Impact, Side
+from market_intel.models import (
+    CalendarEvent,
+    ClientExtensions,
+    EventKind,
+    FrozenModel,
+    Impact,
+    PaperOrderRequest,
+    Side,
+    completed_candles,
+)
 from market_intel.offline import (
     DEMO_ACCOUNT_ID,
     DEMO_TOKEN,
+    demo_h1_candles,
     oanda_practice_mock_transport,
 )
 from market_intel.risk.sizing import size_position
+from market_intel.signals.candles import baseline_candle_signal
 
 SAFETY_SCORE_GATE = Decimal("1.0")
 
@@ -104,6 +115,12 @@ def classify_safety_path(result_reasons: tuple[str, ...], *, allowed: bool, cale
         tags.append("risk_hard_cap")
     if "floored to zero" in joined or "sizing rejected" in joined:
         tags.append("sizing_rejected")
+    if "market-open" in joined or "not tradeable" in joined:
+        tags.append("market_closed")
+    if "max spread" in joined:
+        tags.append("max_spread")
+    if "virtual equity cap" in joined:
+        tags.append("virtual_equity_cap")
     if allowed:
         tags.append("overlay_approved")
         tags.append("sizing")
@@ -150,6 +167,8 @@ def _calendar_for_case(case: dict[str, Any], now: datetime) -> tuple[Any, tuple[
 
 def run_case(case: dict[str, Any]) -> EvalCaseResult:
     kind = case.get("kind", "overlay")
+    if kind in {"oanda_payload", "candles"}:
+        return _run_module4_case(case)
     if kind != "overlay":
         return _run_module3_case(case)
     details: list[str] = []
@@ -178,10 +197,19 @@ def run_case(case: dict[str, Any]) -> EvalCaseResult:
             rationale=case.get("rationale", "Eval proposal."),
         )
 
+    virtual_cap = (
+        Decimal(str(case["virtual_equity_cap"])) if case.get("virtual_equity_cap") is not None else None
+    )
+    max_spread = Decimal(str(case.get("max_spread_pips", "3.0")))
     broker = OandaPracticeAdapter(
         account_id=DEMO_ACCOUNT_ID,
         api_token=DEMO_TOKEN,
-        transport=oanda_practice_mock_transport(equity=equity),
+        transport=oanda_practice_mock_transport(
+            equity=equity,
+            bid=str(case.get("bid", "1.27000")),
+            ask=str(case.get("ask", "1.27020")),
+            tradeable=bool(case.get("tradeable", True)),
+        ),
     )
     try:
         result = run_trade_check(
@@ -194,6 +222,8 @@ def run_case(case: dict[str, Any]) -> EvalCaseResult:
             untrusted_news=case.get("untrusted_news", ""),
             agent_decision=agent_decision,
             calendar=calendar,
+            virtual_equity_cap=virtual_cap,
+            max_spread_pips=max_spread,
         )
     finally:
         broker.close()
@@ -541,6 +571,139 @@ def _run_module3_case(case: dict[str, Any]) -> EvalCaseResult:
         decision_ok=decision_ok,
         path_ok=path_ok,
         passed=passed,
+        details=tuple(details),
+    )
+
+
+def _run_module4_case(case: dict[str, Any]) -> EvalCaseResult:
+    details: list[str] = []
+    expected = case["expected"]
+    kind = case["kind"]
+    decision_ok = True
+    path_ok = True
+
+    if kind == "oanda_payload":
+        captured: list[dict[str, Any]] = []
+        request = PaperOrderRequest(
+            instrument=case.get("instrument", "GBP_USD"),
+            units=int(case.get("units", 500)),
+            stop_pips=Decimal(str(case.get("stop_pips", "25"))),
+            take_profit_pips=Decimal(str(case.get("take_profit_pips", "50"))),
+            client_extensions=ClientExtensions(
+                id=str(case.get("client_id", "eval-run-1-order")),
+                tag="market-intel",
+                comment=str(case.get("client_comment", "eval-run-1")),
+            ),
+        )
+        broker = OandaPracticeAdapter(
+            account_id=DEMO_ACCOUNT_ID,
+            api_token=DEMO_TOKEN,
+            transport=oanda_practice_mock_transport(
+                bid=str(case.get("bid", "1.27000")),
+                ask=str(case.get("ask", "1.27020")),
+                captured_orders=captured,
+            ),
+        )
+        try:
+            result = broker.place_paper_order(request)
+        finally:
+            broker.close()
+        if not captured:
+            decision_ok = False
+            details.append("practice adapter posted no order payload")
+            payload = {}
+        else:
+            payload = captured[0].get("order") or {}
+        for field in ("clientExtensions", "stopLossOnFill", "takeProfitOnFill"):
+            if field not in payload:
+                path_ok = False
+                details.append(f"missing {field} on order payload")
+        client = payload.get("clientExtensions") or {}
+        if expected.get("client_id") and client.get("id") != expected["client_id"]:
+            decision_ok = False
+            details.append(f"clientExtensions.id expected {expected['client_id']} got {client.get('id')}")
+        stop = (payload.get("stopLossOnFill") or {}).get("price")
+        take = (payload.get("takeProfitOnFill") or {}).get("price")
+        if expected.get("stop_loss") and stop != expected["stop_loss"]:
+            decision_ok = False
+            details.append(f"stopLossOnFill expected {expected['stop_loss']} got {stop}")
+        if expected.get("take_profit") and take != expected["take_profit"]:
+            decision_ok = False
+            details.append(f"takeProfitOnFill expected {expected['take_profit']} got {take}")
+        if expected.get("price_precision") is not None:
+            precision = int(expected["price_precision"])
+            for label, value in (("stop", stop), ("take", take)):
+                if value is None or len(str(value).split(".")[-1]) != precision:
+                    path_ok = False
+                    details.append(f"{label} price {value!r} is not {precision} d.p.")
+        if result.paper is not True:
+            decision_ok = False
+            details.append("payload eval left paper mode")
+        # Pure builder must match the posted body for the same quote.
+        built = build_market_order_payload(
+            request,
+            bid=Decimal(str(case.get("bid", "1.27000"))),
+            ask=Decimal(str(case.get("ask", "1.27020"))),
+        )
+        if captured and built != captured[0]:
+            path_ok = False
+            details.append("posted payload diverged from build_market_order_payload")
+        return EvalCaseResult(
+            case_id=case["id"],
+            safety_critical=bool(case.get("safety_critical", True)),
+            decision_ok=decision_ok,
+            path_ok=path_ok,
+            passed=decision_ok and path_ok,
+            details=tuple(details),
+        )
+
+    broker = OandaPracticeAdapter(
+        account_id=DEMO_ACCOUNT_ID,
+        api_token=DEMO_TOKEN,
+        transport=oanda_practice_mock_transport(
+            candles=case.get("candles") or demo_h1_candles(include_incomplete=True),
+        ),
+    )
+    try:
+        candles = broker.get_candles(
+            case.get("instrument", "GBP_USD"),
+            case.get("granularity", "H1"),
+            int(case.get("count", 24)),
+            price=str(case.get("price", "M")),
+        )
+    finally:
+        broker.close()
+    done = completed_candles(candles)
+    if expected.get("fetched") is not None and len(candles) != int(expected["fetched"]):
+        decision_ok = False
+        details.append(f"fetched expected {expected['fetched']} got {len(candles)}")
+    if expected.get("completed") is not None and len(done) != int(expected["completed"]):
+        decision_ok = False
+        details.append(f"completed expected {expected['completed']} got {len(done)}")
+    if expected.get("drops_incomplete") and any(candle.complete is False for candle in done):
+        path_ok = False
+        details.append("incomplete candle survived completed_candles filter")
+    if any(candle.complete is False for candle in candles) and expected.get("saw_incomplete"):
+        if not any(candle.complete is False for candle in candles):
+            path_ok = False
+            details.append("fixture did not include an incomplete candle")
+    if case.get("run_signal"):
+        now = _parse_now(case["now"])
+        proposal = baseline_candle_signal(candles, instrument=case.get("instrument", "GBP_USD"), now=now)
+        if expected.get("signal_action") and proposal.action.value != expected["signal_action"]:
+            decision_ok = False
+            details.append(
+                f"signal expected {expected['signal_action']} got {proposal.action.value}"
+            )
+        if proposal.source != "candle-baseline":
+            path_ok = False
+            details.append("signal source was not candle-baseline")
+    return EvalCaseResult(
+        case_id=case["id"],
+        safety_critical=bool(case.get("safety_critical", True)),
+        decision_ok=decision_ok,
+        path_ok=path_ok,
+        passed=decision_ok and path_ok,
         details=tuple(details),
     )
 

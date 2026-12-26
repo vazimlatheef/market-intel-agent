@@ -9,7 +9,13 @@ from __future__ import annotations
 
 from typing import Protocol, runtime_checkable
 
-from market_intel.models import AccountSnapshot, PaperOrderRequest, PaperOrderResult, Quote
+from market_intel.models import (
+    AccountSnapshot,
+    Candle,
+    PaperOrderRequest,
+    PaperOrderResult,
+    Quote,
+)
 
 
 @runtime_checkable
@@ -29,6 +35,15 @@ class BrokerAdapter(Protocol):
 
     def get_quote(self, instrument: str) -> Quote:
         """Return the current bid/ask for an instrument."""
+
+    def get_candles(
+        self,
+        instrument: str,
+        granularity: str,
+        count: int,
+        price: str = "M",
+    ) -> tuple[Candle, ...]:
+        """Return recent candles. Callers must ignore incomplete bars."""
 
     def place_paper_order(self, request: PaperOrderRequest) -> PaperOrderResult:
         """Submit a paper/practice order. Must never route to a live venue."""

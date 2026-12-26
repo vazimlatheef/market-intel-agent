@@ -24,6 +24,8 @@ def test_alpaca_methods_fail_closed_until_phase_2() -> None:
     with pytest.raises(NotImplementedError, match="Phase 2"):
         adapter.get_quote("SPY")
     with pytest.raises(NotImplementedError, match="Phase 2"):
+        adapter.get_candles("SPY", "H1", 10)
+    with pytest.raises(NotImplementedError, match="Phase 2"):
         adapter.place_paper_order(
             PaperOrderRequest(instrument="SPY", units=1, stop_pips=Decimal("1"))
         )

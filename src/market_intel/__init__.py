@@ -9,6 +9,10 @@ a resilient economic-calendar client, expectancy metrics, and golden evals.
 
 Module 3 adds an OpenAI-compatible LLM runner, versioned prompts, model
 routing/fallback, token/cost/latency traces, and paper-only TradingView intake.
+
+Module 4 adds OANDA atomic brackets, clientExtensions idempotency, native
+candles, execution-time spread/market-open guards, a virtual equity cap,
+and a read-only practice probe.
 """
 
 from market_intel.exceptions import LiveTradingDisabledError, MarketIntelError, RiskLimitError
@@ -19,4 +23,4 @@ __all__ = [
     "RiskLimitError",
 ]
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"

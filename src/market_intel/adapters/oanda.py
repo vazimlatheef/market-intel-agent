@@ -16,14 +16,49 @@ import httpx
 from market_intel.exceptions import LiveTradingDisabledError
 from market_intel.models import (
     AccountSnapshot,
+    Candle,
+    ClientExtensions,
     PaperOrderRequest,
     PaperOrderResult,
     Quote,
+    format_price,
     normalize_instrument,
+    parse_oanda_time,
+    pip_size_for,
+    sanitize_client_id,
 )
 
 PRACTICE_BASE_URL = "https://api-fxpractice.oanda.com"
+PRACTICE_HOST = "api-fxpractice.oanda.com"
 LIVE_HOST_MARKERS = ("api-fxtrade.oanda.com", "fxtrade.oanda.com")
+ALLOWED_GRANULARITIES = frozenset(
+    {
+        "S5",
+        "S10",
+        "S15",
+        "S30",
+        "M1",
+        "M2",
+        "M4",
+        "M5",
+        "M10",
+        "M15",
+        "M30",
+        "H1",
+        "H2",
+        "H3",
+        "H4",
+        "H6",
+        "H8",
+        "H12",
+        "D",
+        "W",
+        "M",
+    }
+)
+ALLOWED_CANDLE_PRICES = frozenset({"M", "B", "A"})
+DEFAULT_TAKE_PROFIT_MULTIPLE = Decimal("2")
+CLIENT_TAG = "market-intel"
 
 
 def _reject_live_url(url: str) -> None:
@@ -32,6 +67,119 @@ def _reject_live_url(url: str) -> None:
         raise LiveTradingDisabledError(
             "OANDA live/fxtrade endpoints are disabled. Use the practice API only."
         )
+    if PRACTICE_HOST not in lowered:
+        raise LiveTradingDisabledError(
+            "Only api-fxpractice.oanda.com is allowed. Live OANDA hosts are rejected."
+        )
+
+
+def _auth_headers(api_token: str) -> dict[str, str]:
+    return {
+        "Authorization": f"Bearer {api_token}",
+        "Content-Type": "application/json",
+        "Accept-Datetime-Format": "RFC3339",
+    }
+
+
+def discover_practice_account_id(
+    api_token: str,
+    *,
+    transport: httpx.BaseTransport | None = None,
+    timeout: float = 10.0,
+    base_url: str = PRACTICE_BASE_URL,
+) -> str:
+    """Return the first practice account id from GET /v3/accounts."""
+
+    _reject_live_url(base_url)
+    if not api_token:
+        raise ValueError("api_token is required.")
+    with httpx.Client(
+        base_url=base_url.rstrip("/"),
+        headers=_auth_headers(api_token),
+        transport=transport,
+        timeout=timeout,
+    ) as client:
+        response = client.get("/v3/accounts")
+        _reject_live_url(str(response.request.url))
+        response.raise_for_status()
+        payload = response.json()
+    accounts = payload.get("accounts") if isinstance(payload, dict) else None
+    if not accounts:
+        raise RuntimeError("OANDA practice returned no accounts for this token.")
+    account_id = str(accounts[0].get("id") or "")
+    if not account_id:
+        raise RuntimeError("OANDA practice account list omitted an account id.")
+    return account_id
+
+
+def bracket_prices(
+    *,
+    instrument: str,
+    units: int,
+    bid: Decimal,
+    ask: Decimal,
+    stop_pips: Decimal,
+    take_profit_pips: Decimal,
+) -> tuple[str, str]:
+    """Return (stop_loss, take_profit) prices formatted to instrument precision."""
+
+    pip = pip_size_for(instrument)
+    stop_distance = Decimal(stop_pips) * pip
+    take_distance = Decimal(take_profit_pips) * pip
+    if units > 0:
+        stop = Decimal(ask) - stop_distance
+        take = Decimal(ask) + take_distance
+    else:
+        stop = Decimal(bid) + stop_distance
+        take = Decimal(bid) - take_distance
+    return format_price(instrument, stop), format_price(instrument, take)
+
+
+def build_market_order_payload(
+    request: PaperOrderRequest,
+    *,
+    bid: Decimal,
+    ask: Decimal,
+) -> dict[str, Any]:
+    """Build a practice MARKET order with atomic brackets and clientExtensions."""
+
+    symbol = normalize_instrument(request.instrument)
+    take_profit_pips = (
+        Decimal(request.take_profit_pips)
+        if request.take_profit_pips is not None
+        else Decimal(request.stop_pips) * DEFAULT_TAKE_PROFIT_MULTIPLE
+    )
+    stop_price, take_price = bracket_prices(
+        instrument=symbol,
+        units=request.units,
+        bid=Decimal(bid),
+        ask=Decimal(ask),
+        stop_pips=Decimal(request.stop_pips),
+        take_profit_pips=take_profit_pips,
+    )
+    extensions = request.client_extensions or ClientExtensions(
+        id=sanitize_client_id(f"paper-{symbol}-{request.units}"),
+        tag=CLIENT_TAG,
+        comment="paper-practice",
+    )
+    client = {
+        "id": sanitize_client_id(extensions.id),
+        "tag": extensions.tag[:128],
+        "comment": extensions.comment[:128],
+    }
+    return {
+        "order": {
+            "type": "MARKET",
+            "instrument": symbol,
+            "units": str(request.units),
+            "timeInForce": "FOK",
+            "positionFill": "DEFAULT",
+            "stopLossOnFill": {"price": stop_price, "timeInForce": "GTC"},
+            "takeProfitOnFill": {"price": take_price, "timeInForce": "GTC"},
+            "clientExtensions": client,
+            "tradeClientExtensions": client,
+        }
+    }
 
 
 class OandaPracticeAdapter:
@@ -56,11 +204,7 @@ class OandaPracticeAdapter:
         self._base_url = base_url.rstrip("/")
         self._client = httpx.Client(
             base_url=self._base_url,
-            headers={
-                "Authorization": f"Bearer {api_token}",
-                "Content-Type": "application/json",
-                "Accept-Datetime-Format": "RFC3339",
-            },
+            headers=_auth_headers(api_token),
             transport=transport,
             timeout=timeout,
         )
@@ -111,26 +255,67 @@ class OandaPracticeAdapter:
         bid = Decimal(str(price["bids"][0]["price"]))
         ask = Decimal(str(price["asks"][0]["price"]))
         stamp = price.get("time")
-        when = (
-            datetime.fromisoformat(stamp.replace("Z", "+00:00"))
-            if stamp
-            else datetime.now(timezone.utc)
+        when = parse_oanda_time(stamp) if stamp else datetime.now(timezone.utc)
+        tradeable = bool(price.get("tradeable", True))
+        return Quote(
+            instrument=symbol,
+            bid=bid,
+            ask=ask,
+            time=when,
+            tradeable=tradeable,
         )
-        return Quote(instrument=symbol, bid=bid, ask=ask, time=when)
+
+    def get_candles(
+        self,
+        instrument: str,
+        granularity: str,
+        count: int,
+        price: str = "M",
+    ) -> tuple[Candle, ...]:
+        symbol = normalize_instrument(instrument)
+        grain = granularity.strip().upper()
+        kind = price.strip().upper()
+        if grain not in ALLOWED_GRANULARITIES:
+            raise ValueError(f"Unsupported candle granularity: {granularity!r}")
+        if kind not in ALLOWED_CANDLE_PRICES:
+            raise ValueError(f"Unsupported candle price component: {price!r}")
+        if count <= 0:
+            raise ValueError("Candle count must be positive.")
+        payload = self._get(
+            f"/v3/instruments/{symbol}/candles",
+            params={
+                "granularity": grain,
+                "count": str(count),
+                "price": kind,
+            },
+        )
+        key = {"M": "mid", "B": "bid", "A": "ask"}[kind]
+        rows = payload.get("candles") or []
+        candles: list[Candle] = []
+        for row in rows:
+            ohlc = row.get(key) or row.get("mid") or {}
+            candles.append(
+                Candle(
+                    instrument=symbol,
+                    granularity=grain,
+                    time=parse_oanda_time(str(row["time"])),
+                    open=Decimal(str(ohlc["o"])),
+                    high=Decimal(str(ohlc["h"])),
+                    low=Decimal(str(ohlc["l"])),
+                    close=Decimal(str(ohlc["c"])),
+                    volume=int(row.get("volume") or 0),
+                    complete=bool(row.get("complete")),
+                    price=kind,  # type: ignore[arg-type]
+                )
+            )
+        return tuple(candles)
 
     def place_paper_order(self, request: PaperOrderRequest) -> PaperOrderResult:
         if request.paper is not True:
             raise LiveTradingDisabledError("Orders must be paper/practice only.")
         symbol = normalize_instrument(request.instrument)
-        body = {
-            "order": {
-                "type": "MARKET",
-                "instrument": symbol,
-                "units": str(request.units),
-                "timeInForce": "FOK",
-                "positionFill": "DEFAULT",
-            }
-        }
+        quote = self.get_quote(symbol)
+        body = build_market_order_payload(request, bid=quote.bid, ask=quote.ask)
         payload = self._post(f"/v3/accounts/{self._account_id}/orders", json=body)
         fill = payload.get("orderFillTransaction") or {}
         created = payload.get("orderCreateTransaction") or {}

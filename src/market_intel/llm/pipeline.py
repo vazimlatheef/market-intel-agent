@@ -28,7 +28,13 @@ from market_intel.journal.models import (
 )
 from market_intel.journal.port import TradeJournal
 from market_intel.llm.runner import LLMIntelRunner
-from market_intel.models import CalendarEvent, PaperOrderRequest, PaperOrderResult
+from market_intel.models import (
+    CalendarEvent,
+    ClientExtensions,
+    PaperOrderRequest,
+    PaperOrderResult,
+    sanitize_client_id,
+)
 from market_intel.observability.models import RunTrace
 from market_intel.observability.redact import redact_payload
 from market_intel.observability.store import SqliteTraceStore
@@ -78,6 +84,7 @@ def run_llm_journaled_paper_check(
     trace_store: SqliteTraceStore | None = None,
     place_order: bool = True,
     extra_secrets: tuple[str, ...] = (),
+    virtual_equity_cap: Decimal | None = None,
 ) -> IntelPipelineResult:
     """Run the LLM loop, overlay, journal, and optional paper order."""
 
@@ -134,6 +141,7 @@ def run_llm_journaled_paper_check(
         untrusted_news=untrusted_news,
         agent_decision=agent_decision,
         calendar=calendar,
+        virtual_equity_cap=virtual_equity_cap,
     )
     # Preserve calendar fail-closed flags from the pre-fetch when calendar is used.
     if calendar is not None:
@@ -264,6 +272,11 @@ def run_llm_journaled_paper_check(
                     instrument=result.instrument,
                     units=result.safety.signed_units,
                     stop_pips=result.agent_decision.stop_pips,
+                    client_extensions=ClientExtensions(
+                        id=sanitize_client_id(order_key),
+                        tag="market-intel",
+                        comment=sanitize_client_id(idempotency_key),
+                    ),
                 )
             )
             journal.mark_order_submitted(

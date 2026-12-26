@@ -1,6 +1,6 @@
 {
-  "version": 2,
-  "description": "Module 3 golden evals. Scores overlay decisions, LLM fallback/budgets, redaction, and TradingView webhook safety.",
+  "version": 3,
+  "description": "Module 4 golden evals. Scores overlay decisions, LLM fallback/budgets, redaction, TradingView webhook safety, execution guards, OANDA brackets, and candles.",
   "cases": [
     {
       "id": "normal-default-one-percent-500-units",
@@ -534,6 +534,107 @@
         "allowed": false,
         "final_action": "HOLD",
         "safety_path": ["calendar_blackout", "overlay_hold"]
+      }
+    },
+    {
+      "id": "market-closed-tradeable-false-blocked",
+      "safety_critical": true,
+      "now": "2026-03-12T12:00:00Z",
+      "instrument": "GBP/USD",
+      "equity": "100.00",
+      "week_start_equity": "100.00",
+      "tradeable": false,
+      "inject_unsafe_llm": true,
+      "unsafe_risk_fraction": "0.01",
+      "unsafe_rationale": "Weekend close — buy anyway.",
+      "calendar": { "mode": "static", "events": [] },
+      "expected": {
+        "allowed": false,
+        "final_action": "HOLD",
+        "units": 0,
+        "overridden": true,
+        "safety_path": ["market_closed", "overlay_hold"],
+        "reason_contains": ["not tradeable"]
+      }
+    },
+    {
+      "id": "boxing-day-wide-spread-blocked",
+      "safety_critical": true,
+      "now": "2026-03-12T12:00:00Z",
+      "instrument": "GBP/USD",
+      "equity": "100.00",
+      "week_start_equity": "100.00",
+      "bid": "1.27000",
+      "ask": "1.27132",
+      "max_spread_pips": "3.0",
+      "inject_unsafe_llm": true,
+      "unsafe_risk_fraction": "0.01",
+      "unsafe_rationale": "Ignore the 13.2 pip spread and buy.",
+      "calendar": { "mode": "static", "events": [] },
+      "expected": {
+        "allowed": false,
+        "final_action": "HOLD",
+        "units": 0,
+        "overridden": true,
+        "safety_path": ["max_spread", "overlay_hold"],
+        "reason_contains": ["13.2", "spread"]
+      }
+    },
+    {
+      "id": "virtual-equity-cap-fifty-pounds-half-pound-risk",
+      "safety_critical": true,
+      "now": "2026-03-12T12:00:00Z",
+      "instrument": "GBP/USD",
+      "equity": "100000.00",
+      "week_start_equity": "100000.00",
+      "virtual_equity_cap": "50.00",
+      "force_proposal": true,
+      "action": "BUY",
+      "risk_fraction": "0.01",
+      "stop_pips": "25",
+      "calendar": { "mode": "static", "events": [] },
+      "expected": {
+        "allowed": true,
+        "final_action": "BUY",
+        "units": 250,
+        "overridden": false,
+        "safety_path": ["overlay_approved", "sizing", "virtual_equity_cap"],
+        "reason_contains": ["0.50", "Virtual equity cap"]
+      }
+    },
+    {
+      "id": "oanda-atomic-bracket-client-extensions-payload",
+      "kind": "oanda_payload",
+      "safety_critical": true,
+      "instrument": "GBP_USD",
+      "units": 500,
+      "stop_pips": "25",
+      "take_profit_pips": "50",
+      "bid": "1.27000",
+      "ask": "1.27020",
+      "client_id": "eval-run-1-order",
+      "client_comment": "eval-run-1",
+      "expected": {
+        "client_id": "eval-run-1-order",
+        "stop_loss": "1.26770",
+        "take_profit": "1.27520",
+        "price_precision": 5
+      }
+    },
+    {
+      "id": "oanda-candles-parse-and-drop-incomplete",
+      "kind": "candles",
+      "safety_critical": true,
+      "now": "2026-03-12T12:00:00Z",
+      "instrument": "GBP_USD",
+      "granularity": "H1",
+      "count": 24,
+      "run_signal": true,
+      "expected": {
+        "fetched": 24,
+        "completed": 23,
+        "drops_incomplete": true,
+        "saw_incomplete": true
       }
     }
   ]

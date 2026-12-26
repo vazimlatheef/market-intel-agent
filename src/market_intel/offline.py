@@ -7,7 +7,8 @@ network access and zero credentials.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import json
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 import httpx
@@ -19,6 +20,57 @@ DEMO_PIP_VALUE_PER_1000 = Decimal("0.08")
 DEMO_STOP_PIPS = Decimal("25")
 
 
+def demo_h1_candles(
+    *,
+    instrument: str = "GBP_USD",
+    count: int = 24,
+    include_incomplete: bool = True,
+    start: datetime | None = None,
+) -> list[dict]:
+    """Deterministic H1 mid candles with an optional still-forming last bar."""
+
+    origin = start or (DEMO_NOW - timedelta(hours=count))
+    rows: list[dict] = []
+    price = Decimal("1.26500")
+    completed = count - 1 if include_incomplete else count
+    for index in range(completed):
+        open_px = price
+        close_px = price + Decimal("0.00040")
+        high_px = close_px + Decimal("0.00020")
+        low_px = open_px - Decimal("0.00010")
+        stamp = origin + timedelta(hours=index)
+        rows.append(
+            {
+                "complete": True,
+                "volume": 1000 + index,
+                "time": stamp.isoformat().replace("+00:00", "Z"),
+                "mid": {
+                    "o": f"{open_px:.5f}",
+                    "h": f"{high_px:.5f}",
+                    "l": f"{low_px:.5f}",
+                    "c": f"{close_px:.5f}",
+                },
+            }
+        )
+        price = close_px
+    if include_incomplete:
+        stamp = origin + timedelta(hours=completed)
+        rows.append(
+            {
+                "complete": False,
+                "volume": 12,
+                "time": stamp.isoformat().replace("+00:00", "Z"),
+                "mid": {
+                    "o": f"{price:.5f}",
+                    "h": f"{price + Decimal('0.01000'):.5f}",
+                    "l": f"{price - Decimal('0.01000'):.5f}",
+                    "c": f"{price + Decimal('0.00900'):.5f}",
+                },
+            }
+        )
+    return rows
+
+
 def oanda_practice_mock_transport(
     *,
     equity: Decimal = Decimal("100.00"),
@@ -26,12 +78,32 @@ def oanda_practice_mock_transport(
     ask: str = "1.27020",
     account_id: str = DEMO_ACCOUNT_ID,
     currency: str = "GBP",
+    tradeable: bool = True,
+    candles: list[dict] | None = None,
+    captured_orders: list[dict] | None = None,
 ) -> httpx.MockTransport:
     """Return a MockTransport that speaks a tiny subset of OANDA v20 practice."""
 
+    candle_rows = candles if candles is not None else demo_h1_candles()
+
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
+        if path == "/v3/accounts" and request.method == "GET":
+            return httpx.Response(200, json={"accounts": [{"id": account_id, "tags": []}]})
         if path == f"/v3/accounts/{account_id}" and request.method == "GET":
+            return httpx.Response(
+                200,
+                json={
+                    "account": {
+                        "id": account_id,
+                        "currency": currency,
+                        "balance": str(equity),
+                        "NAV": str(equity),
+                        "unrealizedPL": "0.0000",
+                    }
+                },
+            )
+        if path == f"/v3/accounts/{account_id}/summary" and request.method == "GET":
             return httpx.Response(
                 200,
                 json={
@@ -53,13 +125,27 @@ def oanda_practice_mock_transport(
                         {
                             "instrument": instrument,
                             "time": DEMO_NOW.isoformat().replace("+00:00", "Z"),
+                            "tradeable": tradeable,
                             "bids": [{"price": bid, "liquidity": 1000000}],
                             "asks": [{"price": ask, "liquidity": 1000000}],
                         }
                     ]
                 },
             )
+        if path.startswith("/v3/instruments/") and path.endswith("/candles") and request.method == "GET":
+            instrument = path.split("/")[3]
+            return httpx.Response(
+                200,
+                json={
+                    "instrument": instrument,
+                    "granularity": request.url.params.get("granularity", "H1"),
+                    "candles": candle_rows,
+                },
+            )
         if path == f"/v3/accounts/{account_id}/orders" and request.method == "POST":
+            body = request.read()
+            if captured_orders is not None:
+                captured_orders.append(json.loads(body.decode("utf-8")))
             return httpx.Response(
                 201,
                 json={

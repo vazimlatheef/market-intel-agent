@@ -62,10 +62,41 @@ class Quote(FrozenModel):
     bid: Decimal
     ask: Decimal
     time: datetime
+    tradeable: bool = True
 
     @property
     def mid(self) -> Decimal:
         return (self.bid + self.ask) / Decimal("2")
+
+
+class Candle(FrozenModel):
+    """One OANDA v20 candle. Incomplete candles must never drive a signal."""
+
+    instrument: str
+    granularity: str
+    time: datetime
+    open: Decimal
+    high: Decimal
+    low: Decimal
+    close: Decimal
+    volume: int = Field(ge=0)
+    complete: bool
+    price: Literal["M", "B", "A"] = "M"
+
+    @field_validator("time")
+    @classmethod
+    def _aware_timestamp(cls, value: datetime) -> datetime:
+        if value.tzinfo is None:
+            raise ValueError("Candle timestamps must be timezone-aware.")
+        return value
+
+
+class ClientExtensions(FrozenModel):
+    """OANDA clientExtensions stamped onto the practice order and trade."""
+
+    id: str = Field(min_length=1, max_length=128)
+    tag: str = Field(default="market-intel", max_length=128)
+    comment: str = Field(default="", max_length=128)
 
 
 class CalendarEvent(FrozenModel):
@@ -98,6 +129,8 @@ class PaperOrderRequest(FrozenModel):
     instrument: str
     units: int = Field(description="Signed units: positive buys, negative sells.")
     stop_pips: Decimal = Field(gt=0)
+    take_profit_pips: Decimal | None = Field(default=None, gt=0)
+    client_extensions: ClientExtensions | None = None
     paper: Literal[True] = True
 
 
@@ -123,3 +156,75 @@ def normalize_instrument(instrument: str) -> str:
 def instrument_currencies(instrument: str) -> frozenset[str]:
     base, quote = normalize_instrument(instrument).split("_")
     return frozenset({base, quote})
+
+
+def pip_size_for(instrument: str) -> Decimal:
+    """Standard FX pip size: 0.01 for JPY quotes, otherwise 0.0001."""
+
+    symbol = normalize_instrument(instrument)
+    if symbol.endswith("JPY"):
+        return Decimal("0.01")
+    return Decimal("0.0001")
+
+
+def price_precision_for(instrument: str) -> int:
+    """OANDA displayPrecision for majors: 3 for JPY quotes, otherwise 5."""
+
+    symbol = normalize_instrument(instrument)
+    if symbol.endswith("JPY"):
+        return 3
+    return 5
+
+
+def format_price(instrument: str, price: Decimal) -> str:
+    """Format a price to the instrument's valid OANDA precision."""
+
+    precision = price_precision_for(instrument)
+    quantum = Decimal("1").scaleb(-precision)
+    quantized = Decimal(price).quantize(quantum)
+    return f"{quantized:.{precision}f}"
+
+
+def spread_in_pips(quote: Quote) -> Decimal:
+    """Live bid/ask spread expressed in pips."""
+
+    width = Decimal(quote.ask) - Decimal(quote.bid)
+    if width < 0:
+        raise ValueError("Quote ask cannot be below bid.")
+    return width / pip_size_for(quote.instrument)
+
+
+def parse_oanda_time(stamp: str) -> datetime:
+    """Parse OANDA RFC3339 timestamps, including nanosecond fractions."""
+
+    cleaned = stamp.strip().replace("Z", "+00:00")
+    if "." in cleaned:
+        head, rest = cleaned.split(".", 1)
+        digits = ""
+        tz = ""
+        for index, char in enumerate(rest):
+            if char.isdigit():
+                digits += char
+            else:
+                tz = rest[index:]
+                break
+        frac = (digits + "000000")[:6]
+        cleaned = f"{head}.{frac}{tz}"
+    parsed = datetime.fromisoformat(cleaned)
+    if parsed.tzinfo is None:
+        raise ValueError("OANDA timestamps must be timezone-aware.")
+    return parsed
+
+
+def sanitize_client_id(value: str) -> str:
+    """OANDA client IDs allow a conservative charset and 128-character cap."""
+
+    cleaned = "".join(char if char.isalnum() or char in "-_." else "-" for char in value.strip())
+    cleaned = cleaned.strip("-_.")[:128]
+    return cleaned or "market-intel"
+
+
+def completed_candles(candles: tuple[Candle, ...] | list[Candle]) -> tuple[Candle, ...]:
+    """Drop the still-forming candle so signals never repaint."""
+
+    return tuple(candle for candle in candles if candle.complete is True)

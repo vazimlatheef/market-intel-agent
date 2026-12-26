@@ -8,7 +8,7 @@ import pytest
 from market_intel.adapters.base import BrokerAdapter
 from market_intel.adapters.oanda import PRACTICE_BASE_URL, OandaPracticeAdapter
 from market_intel.exceptions import LiveTradingDisabledError
-from market_intel.models import PaperOrderRequest
+from market_intel.models import ClientExtensions, PaperOrderRequest
 from market_intel.offline import DEMO_ACCOUNT_ID, DEMO_TOKEN, oanda_practice_mock_transport
 
 
@@ -43,12 +43,60 @@ def test_place_paper_order_posts_to_practice_orders(practice_broker: OandaPracti
     assert result.status == "FILLED"
 
 
+def test_place_paper_order_stamps_brackets_and_client_extensions() -> None:
+    captured: list[dict] = []
+    adapter = OandaPracticeAdapter(
+        account_id=DEMO_ACCOUNT_ID,
+        api_token=DEMO_TOKEN,
+        transport=oanda_practice_mock_transport(captured_orders=captured),
+    )
+    try:
+        adapter.place_paper_order(
+            PaperOrderRequest(
+                instrument="GBP_USD",
+                units=500,
+                stop_pips=Decimal("25"),
+                take_profit_pips=Decimal("50"),
+                client_extensions=ClientExtensions(
+                    id="run-1-order",
+                    tag="market-intel",
+                    comment="run-1",
+                ),
+            )
+        )
+    finally:
+        adapter.close()
+    order = captured[0]["order"]
+    assert order["clientExtensions"]["id"] == "run-1-order"
+    assert order["stopLossOnFill"]["price"] == "1.26770"
+    assert order["takeProfitOnFill"]["price"] == "1.27520"
+    assert order["tradeClientExtensions"]["id"] == "run-1-order"
+
+
+def test_get_candles_parses_complete_flag(practice_broker: OandaPracticeAdapter) -> None:
+    candles = practice_broker.get_candles("GBP_USD", "H1", 24, price="M")
+    assert candles
+    assert candles[0].instrument == "GBP_USD"
+    assert any(candle.complete is False for candle in candles)
+    assert all(candle.complete is True for candle in candles if candle.complete)
+
+
 def test_live_fxtrade_base_url_is_rejected() -> None:
     with pytest.raises(LiveTradingDisabledError):
         OandaPracticeAdapter(
             account_id=DEMO_ACCOUNT_ID,
             api_token=DEMO_TOKEN,
             base_url="https://api-fxtrade.oanda.com",
+            transport=oanda_practice_mock_transport(),
+        )
+
+
+def test_non_practice_host_is_rejected() -> None:
+    with pytest.raises(LiveTradingDisabledError):
+        OandaPracticeAdapter(
+            account_id=DEMO_ACCOUNT_ID,
+            api_token=DEMO_TOKEN,
+            base_url="https://example.invalid",
             transport=oanda_practice_mock_transport(),
         )
 

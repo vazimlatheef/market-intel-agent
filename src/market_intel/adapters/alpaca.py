@@ -7,7 +7,13 @@ Every method fails closed until Phase 2 lands.
 
 from __future__ import annotations
 
-from market_intel.models import AccountSnapshot, PaperOrderRequest, PaperOrderResult, Quote
+from market_intel.models import (
+    AccountSnapshot,
+    Candle,
+    PaperOrderRequest,
+    PaperOrderResult,
+    Quote,
+)
 
 PHASE = 2
 PHASE_LABEL = "Phase 2"
@@ -36,6 +42,17 @@ class AlpacaPaperAdapter:
         )
 
     def get_quote(self, instrument: str) -> Quote:
+        raise NotImplementedError(
+            "Alpaca paper adapter is Phase 2 and is not wired in Module 1."
+        )
+
+    def get_candles(
+        self,
+        instrument: str,
+        granularity: str,
+        count: int,
+        price: str = "M",
+    ) -> tuple[Candle, ...]:
         raise NotImplementedError(
             "Alpaca paper adapter is Phase 2 and is not wired in Module 1."
         )
