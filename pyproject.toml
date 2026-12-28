@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "market-intel"
-version = "0.4.0"
-description = "Paper-only AI market-intelligence and automated paper-trading system (Module 4)."
+version = "0.5.0"
+description = "Paper-only AI market-intelligence and automated paper-trading system (Module 5)."
 readme = "README.md"
 requires-python = ">=3.11"
 authors = [{ name = "Vazim Latheef" }]

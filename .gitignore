@@ -48,4 +48,5 @@ data/*.sqlite3
 *.sqlite
 *.sqlite3
 *.sqlite*
+.market-intel/
 logs/

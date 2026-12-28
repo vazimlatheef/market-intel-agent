@@ -49,6 +49,8 @@ def test_cli_without_command_prints_help(capsys) -> None:
     assert "traces" in text
     assert "webhook" in text
     assert "oanda-probe" in text
+    assert "autotrade" in text
+    assert "autotrade-status" in text
 
 
 def test_cli_intel_traces_and_webhook(capsys, tmp_path) -> None:

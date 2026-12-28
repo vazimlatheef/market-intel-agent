@@ -3,6 +3,7 @@
 from market_intel.signals.candles import (
     baseline_candle_signal,
     completed_only,
+    in_london_ny_session,
 )
 
-__all__ = ["baseline_candle_signal", "completed_only"]
+__all__ = ["baseline_candle_signal", "completed_only", "in_london_ny_session"]

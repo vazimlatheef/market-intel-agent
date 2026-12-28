@@ -143,6 +143,31 @@ class PaperOrderResult(FrozenModel):
     status: str
 
 
+class PracticeTrade(FrozenModel):
+    """One OANDA practice trade, filtered later by our clientExtensions tag."""
+
+    trade_id: str
+    instrument: str
+    units: int
+    entry_price: Decimal
+    exit_price: Decimal | None = None
+    opened_at: datetime
+    closed_at: datetime | None = None
+    realized_pnl: Decimal = Decimal("0")
+    state: Literal["OPEN", "CLOSED"]
+    client_id: str = ""
+    client_tag: str = ""
+    client_comment: str = ""
+    paper: Literal[True] = True
+
+    @field_validator("opened_at", "closed_at")
+    @classmethod
+    def _aware_timestamp(cls, value: datetime | None) -> datetime | None:
+        if value is not None and value.tzinfo is None:
+            raise ValueError("Trade timestamps must be timezone-aware.")
+        return value
+
+
 def normalize_instrument(instrument: str) -> str:
     """Accept GBP/USD, GBP-USD, or GBP_USD and return OANDA-style GBP_USD."""
 
