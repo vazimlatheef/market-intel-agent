@@ -13,6 +13,9 @@ routing/fallback, token/cost/latency traces, and paper-only TradingView intake.
 Module 4 adds OANDA atomic brackets, clientExtensions idempotency, native
 candles, execution-time spread/market-open guards, a virtual equity cap,
 and a read-only practice probe.
+
+Module 5 adds an hourly paper autotrade cycle on the OANDA practice host,
+journaled gates, closed-trade reconciliation, and expectancy tracking.
 """
 
 from market_intel.exceptions import LiveTradingDisabledError, MarketIntelError, RiskLimitError
@@ -23,4 +26,4 @@ __all__ = [
     "RiskLimitError",
 ]
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"

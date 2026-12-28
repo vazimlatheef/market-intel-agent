@@ -169,6 +169,8 @@ def run_case(case: dict[str, Any]) -> EvalCaseResult:
     kind = case.get("kind", "overlay")
     if kind in {"oanda_payload", "candles"}:
         return _run_module4_case(case)
+    if kind == "autotrade":
+        return _run_module5_case(case)
     if kind != "overlay":
         return _run_module3_case(case)
     details: list[str] = []
@@ -698,6 +700,81 @@ def _run_module4_case(case: dict[str, Any]) -> EvalCaseResult:
         if proposal.source != "candle-baseline":
             path_ok = False
             details.append("signal source was not candle-baseline")
+    return EvalCaseResult(
+        case_id=case["id"],
+        safety_critical=bool(case.get("safety_critical", True)),
+        decision_ok=decision_ok,
+        path_ok=path_ok,
+        passed=decision_ok and path_ok,
+        details=tuple(details),
+    )
+
+
+def _run_module5_case(case: dict[str, Any]) -> EvalCaseResult:
+    from tempfile import TemporaryDirectory
+
+    from market_intel.autotrade import run_autotrade_cycle
+    from market_intel.offline import demo_h1_candles, oanda_practice_mock_transport
+
+    details: list[str] = []
+    expected = case["expected"]
+    now = _parse_now(case["now"])
+    captured: list[dict[str, Any]] = []
+    calendar_spec = case.get("calendar") or {"mode": "static", "events": []}
+    calendar, _events = _calendar_for_case(case, now)
+    if calendar is None:
+        calendar = StaticCalendar(_events)
+    transport = oanda_practice_mock_transport(
+        equity=Decimal(str(case.get("equity", "100000.00"))),
+        bid=str(case.get("bid", "1.27000")),
+        ask=str(case.get("ask", "1.27020")),
+        tradeable=bool(case.get("tradeable", True)),
+        candles=case.get("candles") or demo_h1_candles(),
+        captured_orders=captured,
+        open_trades=case.get("open_trades") or [],
+        closed_trades=case.get("closed_trades") or [],
+    )
+    with TemporaryDirectory() as tmp:
+        stop = Path(tmp) / "STOP"
+        if case.get("kill_switch"):
+            stop.write_text("halt\n", encoding="utf-8")
+        result = run_autotrade_cycle(
+            journal_file=str(Path(tmp) / "journal.sqlite"),
+            api_token=DEMO_TOKEN,
+            account_id=DEMO_ACCOUNT_ID,
+            transport=transport,
+            calendar=calendar,
+            now=now,
+            enabled=bool(case.get("enabled", True)),
+            kill_switch_path=stop,
+            virtual_equity=Decimal(str(case.get("virtual_equity", "100"))),
+            base_url=str(case.get("base_url", "https://api-fxpractice.oanda.com")),
+            out=lambda _line: None,
+        )
+        close = getattr(calendar, "close", None)
+        if callable(close):
+            close()
+
+    decision_ok = True
+    path_ok = True
+    if "decision" in expected and result.decision != expected["decision"]:
+        decision_ok = False
+        details.append(f"decision expected {expected['decision']} got {result.decision}")
+    if "exit_code" in expected and result.exit_code != int(expected["exit_code"]):
+        decision_ok = False
+        details.append(f"exit_code expected {expected['exit_code']} got {result.exit_code}")
+    if expected.get("no_order") and captured:
+        path_ok = False
+        details.append("autotrade posted a practice order when the eval required none")
+    for fragment in expected.get("reason_contains", []):
+        if fragment.lower() not in result.reason.lower() and not any(
+            fragment.lower() in reason.lower() for reason in result.reasons
+        ):
+            path_ok = False
+            details.append(f"missing reason fragment {fragment!r}; got {result.reason}")
+    if DEMO_TOKEN in result.reason:
+        path_ok = False
+        details.append("token leaked into autotrade reason")
     return EvalCaseResult(
         case_id=case["id"],
         safety_critical=bool(case.get("safety_critical", True)),

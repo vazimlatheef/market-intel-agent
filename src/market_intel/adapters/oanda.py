@@ -20,6 +20,7 @@ from market_intel.models import (
     ClientExtensions,
     PaperOrderRequest,
     PaperOrderResult,
+    PracticeTrade,
     Quote,
     format_price,
     normalize_instrument,
@@ -331,6 +332,29 @@ class OandaPracticeAdapter:
             status=status,
         )
 
+    def list_open_trades(self, *, tag: str = CLIENT_TAG) -> tuple[PracticeTrade, ...]:
+        payload = self._get(f"/v3/accounts/{self._account_id}/openTrades")
+        return _filter_trades(payload.get("trades") or [], tag=tag, default_state="OPEN")
+
+    def list_closed_trades(
+        self,
+        *,
+        tag: str = CLIENT_TAG,
+        count: int = 500,
+    ) -> tuple[PracticeTrade, ...]:
+        payload = self._get(
+            f"/v3/accounts/{self._account_id}/trades",
+            params={"state": "CLOSED", "count": str(count)},
+        )
+        return _filter_trades(payload.get("trades") or [], tag=tag, default_state="CLOSED")
+
+    def find_trade_by_client_id(self, client_id: str) -> PracticeTrade | None:
+        wanted = sanitize_client_id(client_id)
+        for trade in (*self.list_open_trades(tag=""), *self.list_closed_trades(tag="")):
+            if trade.client_id == wanted:
+                return trade
+        return None
+
     def _get(self, path: str, params: dict[str, str] | None = None) -> dict[str, Any]:
         response = self._client.get(path, params=params)
         return self._parse(response)
@@ -346,3 +370,51 @@ class OandaPracticeAdapter:
         if not isinstance(payload, dict):
             raise RuntimeError("OANDA practice returned a non-object JSON payload.")
         return payload
+
+
+def _filter_trades(
+    rows: list[Any],
+    *,
+    tag: str,
+    default_state: str,
+) -> tuple[PracticeTrade, ...]:
+    trades: list[PracticeTrade] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        parsed = _parse_practice_trade(row, default_state=default_state)
+        if parsed is None:
+            continue
+        if tag and parsed.client_tag != tag:
+            continue
+        trades.append(parsed)
+    return tuple(trades)
+
+
+def _parse_practice_trade(row: dict[str, Any], *, default_state: str) -> PracticeTrade | None:
+    trade_id = str(row.get("id") or "")
+    instrument = str(row.get("instrument") or "")
+    if not trade_id or not instrument:
+        return None
+    raw_units = row.get("initialUnits", row.get("currentUnits", "0"))
+    units = int(Decimal(str(raw_units)))
+    extensions = row.get("clientExtensions") or row.get("tradeClientExtensions") or {}
+    state_raw = str(row.get("state") or default_state).upper()
+    state: str = "CLOSED" if state_raw == "CLOSED" else "OPEN"
+    close_stamp = row.get("closeTime")
+    exit_price = row.get("averageClosePrice")
+    return PracticeTrade(
+        trade_id=trade_id,
+        instrument=normalize_instrument(instrument),
+        units=units,
+        entry_price=Decimal(str(row.get("price") or "0")),
+        exit_price=Decimal(str(exit_price)) if exit_price not in (None, "") else None,
+        opened_at=parse_oanda_time(str(row.get("openTime"))),
+        closed_at=parse_oanda_time(str(close_stamp)) if close_stamp else None,
+        realized_pnl=Decimal(str(row.get("realizedPL") or "0")),
+        state=state,  # type: ignore[arg-type]
+        client_id=str(extensions.get("id") or ""),
+        client_tag=str(extensions.get("tag") or ""),
+        client_comment=str(extensions.get("comment") or ""),
+        paper=True,
+    )

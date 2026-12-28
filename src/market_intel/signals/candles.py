@@ -11,6 +11,7 @@ from __future__ import annotations
 from datetime import datetime
 from decimal import Decimal
 from typing import Sequence
+from zoneinfo import ZoneInfo
 
 from market_intel.models import Candle, Side, completed_candles, normalize_instrument, pip_size_for
 from market_intel.risk.guardrails import TradeProposal
@@ -22,6 +23,7 @@ ATR_PERIOD = 14
 MIN_COMPLETED = SLOW_SMA
 LONDON_NY_START_HOUR = 8
 LONDON_NY_END_HOUR = 21
+LONDON_TZ = ZoneInfo("Europe/London")
 DEFAULT_STOP_PIPS = Decimal("25")
 
 
@@ -52,10 +54,23 @@ def _atr(candles: Sequence[Candle], period: int) -> Decimal:
     return sum(true_ranges, Decimal("0")) / Decimal(period)
 
 
-def _in_london_ny_session(when: datetime) -> bool:
-    if when.weekday() >= 5:
+def in_london_ny_session(when: datetime) -> bool:
+    """True on weekdays from 08:00 inclusive to 21:00 exclusive Europe/London.
+
+    The clock is converted with zoneinfo so British Summer Time stays aligned
+    with the London open. Naive timestamps are rejected.
+    """
+
+    if when.tzinfo is None:
+        raise ValueError("Session checks require a timezone-aware timestamp.")
+    local = when.astimezone(LONDON_TZ)
+    if local.weekday() >= 5:
         return False
-    return LONDON_NY_START_HOUR <= when.hour < LONDON_NY_END_HOUR
+    return LONDON_NY_START_HOUR <= local.hour < LONDON_NY_END_HOUR
+
+
+def _in_london_ny_session(when: datetime) -> bool:
+    return in_london_ny_session(when)
 
 
 def _stop_pips(instrument: str, atr: Decimal) -> Decimal:

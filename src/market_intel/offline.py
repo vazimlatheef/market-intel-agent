@@ -81,10 +81,14 @@ def oanda_practice_mock_transport(
     tradeable: bool = True,
     candles: list[dict] | None = None,
     captured_orders: list[dict] | None = None,
+    open_trades: list[dict] | None = None,
+    closed_trades: list[dict] | None = None,
 ) -> httpx.MockTransport:
     """Return a MockTransport that speaks a tiny subset of OANDA v20 practice."""
 
     candle_rows = candles if candles is not None else demo_h1_candles()
+    open_rows = list(open_trades or [])
+    closed_rows = list(closed_trades or [])
 
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -142,18 +146,46 @@ def oanda_practice_mock_transport(
                     "candles": candle_rows,
                 },
             )
+        if path == f"/v3/accounts/{account_id}/openTrades" and request.method == "GET":
+            return httpx.Response(200, json={"trades": open_rows, "lastTransactionID": "2000"})
+        if path == f"/v3/accounts/{account_id}/trades" and request.method == "GET":
+            state = (request.url.params.get("state") or "CLOSED").upper()
+            if state == "OPEN":
+                return httpx.Response(200, json={"trades": open_rows})
+            if state == "CLOSED":
+                return httpx.Response(200, json={"trades": closed_rows})
+            return httpx.Response(200, json={"trades": [*open_rows, *closed_rows]})
         if path == f"/v3/accounts/{account_id}/orders" and request.method == "POST":
             body = request.read()
+            parsed = json.loads(body.decode("utf-8"))
             if captured_orders is not None:
-                captured_orders.append(json.loads(body.decode("utf-8")))
+                captured_orders.append(parsed)
+            order = parsed.get("order") or {}
+            units = str(order.get("units") or "0")
+            fill_price = ask if not str(units).startswith("-") else bid
+            client = order.get("tradeClientExtensions") or order.get("clientExtensions") or {}
+            opened = {
+                "id": "2001",
+                "instrument": order.get("instrument", "GBP_USD"),
+                "price": fill_price,
+                "openTime": DEMO_NOW.isoformat().replace("+00:00", "Z"),
+                "initialUnits": units,
+                "currentUnits": units,
+                "state": "OPEN",
+                "realizedPL": "0.0000",
+                "clientExtensions": client,
+            }
+            if not any(str(row.get("id")) == "2001" for row in open_rows):
+                open_rows.append(opened)
             return httpx.Response(
                 201,
                 json={
                     "orderCreateTransaction": {"id": "1001", "reason": "MARKET_ORDER"},
                     "orderFillTransaction": {
                         "id": "1002",
-                        "price": ask,
-                        "instrument": "GBP_USD",
+                        "price": fill_price,
+                        "instrument": order.get("instrument", "GBP_USD"),
+                        "tradeOpened": {"tradeID": "2001", "units": units, "price": fill_price},
                     },
                 },
             )

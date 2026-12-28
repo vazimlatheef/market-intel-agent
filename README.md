@@ -10,6 +10,9 @@ routing, token/cost traces, and paper-only TradingView alert intake.
 Module 4 adds OANDA atomic brackets, `clientExtensions` idempotency, a
 native candle feed, execution-time market-open and spread guards, a
 virtual learning-equity cap, and a read-only practice probe.
+Module 5 adds an hourly paper autotrade cycle on the OANDA **practice**
+account, with journaled decisions, closed-trade reconciliation, and
+expectancy tracking toward a 50-trade sample.
 
 This repository is a production-style engineering portfolio project.
 It is **not** live trading software and **not** financial advice.
@@ -72,7 +75,7 @@ Hexagonal layout under `src/market_intel/`:
 | `engine.py` | Wires adapter → calendar → agent → overlay |
 | `eval_runner.py` | Scores golden cases on decision **and** safety path |
 | `signals/` | Completed-candle baseline signal (never uses a forming bar) |
-| `cli.py` | Offline demo, intel, traces, webhook, metrics, eval, read-only `oanda-probe` |
+| `cli.py` | Offline demo, intel, traces, webhook, metrics, eval, read-only `oanda-probe`, paper `autotrade` |
 
 The core never imports OANDA JSON shapes. The LLM runner never imports a
 vendor SDK: it speaks `LLMClient`. Swap models by changing the router, not
@@ -186,6 +189,7 @@ bypass the overlay or place a live order.
 - [x] **Module 2** — SQLite trade journal, resumable idempotent paper runs, resilient calendar ingest, retries/backoff/TTL cache, expectancy metrics, golden evals, GitHub Actions CI
 - [x] **Module 3** — LLM tool calling, versioned prompts, model routing/fallback, token/cost caps, tracing/redaction, TradingView paper webhook, prompt-injection evals
 - [x] **Module 4** — OANDA atomic brackets, clientExtensions, native candles, market-open/spread guards, virtual equity cap, read-only practice probe
+- [x] **Module 5** — Hourly paper autotrade on OANDA practice, journaled gates, closed-trade R-multiples, 50-trade stress sample
 
 ## Quickstart
 
@@ -193,11 +197,12 @@ Python 3.11+ is required. Tests, the demo, intel, traces, webhook, metrics,
 and evals run **offline**. You do not need an OANDA account or an LLM API
 key for those commands.
 
-`python -m market_intel.cli oanda-probe` is the one command that talks to
-the live **practice** host. It needs `OANDA_API_TOKEN`. `OANDA_ACCOUNT_ID`
-is optional: if it is omitted, the probe discovers the first practice
-account from `GET /v3/accounts`. The probe never places an order and never
-prints the token.
+`python -m market_intel.cli oanda-probe` and `autotrade --once` are the
+commands that talk to the live **practice** host. They need `OANDA_API_TOKEN`.
+`OANDA_ACCOUNT_ID` is optional: if it is omitted, the first practice
+account is discovered from `GET /v3/accounts`. The probe never places an
+order. Autotrade places a **paper** order only when every gate passes.
+Neither command prints the token.
 
 An OANDA **practice** account is only required if you point the adapter at
 `https://api-fxpractice.oanda.com`. Live `api-fxtrade.oanda.com` hosts are
@@ -215,6 +220,8 @@ python -m market_intel.cli webhook
 python -m market_intel.cli metrics
 python -m market_intel.cli eval
 python -m market_intel.cli oanda-probe
+python -m market_intel.cli autotrade --once
+python -m market_intel.cli autotrade-status
 ```
 
 Copy `.env.example` to `.env` only when you later point the OANDA adapter at
@@ -235,6 +242,8 @@ python -m market_intel.cli traces --journal data/trade_journal.db
 python -m market_intel.cli webhook --journal data/trade_journal.db
 python -m market_intel.cli eval
 python -m market_intel.cli oanda-probe
+python -m market_intel.cli autotrade --once
+python -m market_intel.cli autotrade-status
 ```
 
 `oanda-probe` prints the practice account summary, the latest `GBP_USD`
@@ -253,6 +262,103 @@ candle signal, and what `enforce_safety_overlay` would decide right now.
    `clientExtensions`, `stopLossOnFill`, and `takeProfitOnFill`, with prices
    formatted to the instrument precision.
 
+## Module 5: automated practice trading
+
+This is a **demo stress test** on `https://api-fxpractice.oanda.com` only.
+Live `api-fxtrade.oanda.com` stays rejected in code. The loop never sizes
+off the broker's practice balance: it uses a virtual learning equity of
+**£100**, so 1% risk is **£1**.
+
+Each hour, `autotrade --once`:
+
+1. Refuses to run unless `AUTOTRADE_ENABLED=true`, the kill-switch file is
+   absent (default `~/.market-intel/STOP`), and the host is the practice API.
+2. Reconciles any of *our* closed practice trades (tagged `market-intel`)
+   into the journal with entry, exit, realised P/L, and R-multiple
+   (`realised P/L ÷ planned risk`). Re-running never duplicates rows.
+3. Checks the gates below. A failed gate is a normal HOLD/BLOCKED, not a crash.
+4. Asks `baseline_candle_signal` using **completed** H1 candles only.
+5. If the signal is BUY or SELL and every gate plus the safety overlay
+   agrees, places one market order with stop-loss and take-profit on fill.
+   Take-profit defaults to **2R**. The idempotency key is instrument +
+   completed-candle time + side, so a second run in the same hour cannot
+   open another trade.
+
+### Why each gate exists
+
+- **Practice host only.** A demo token must never be able to reach a live
+  account. The adapter rejects any URL that is not `api-fxpractice.oanda.com`.
+- **`AUTOTRADE_ENABLED=true`.** Automation stays off until you opt in.
+  Forgetting the flag cannot start sending orders from cron.
+- **Kill-switch file.** `touch ~/.market-intel/STOP` halts new entries
+  immediately, without editing code or waiting for the next deploy.
+- **Reconcile first.** Win rate and expectancy are meaningless if closed
+  trades never make it back into the journal.
+- **One open GBP_USD trade.** Stacking positions multiplies risk while you
+  are still learning whether the signal has an edge.
+- **Three new trades per UTC day.** Caps how fast a noisy day can burn the
+  sample and the virtual account.
+- **Weekly 5% stop (£5).** After a bad week, stop. Resume on Monday. This
+  is the same 5% idea as the overlay, measured on realised journal P/L
+  against virtual equity.
+- **Daily 3% stop (£3).** A single bad session should not empty the week's
+  risk budget.
+- **Market tradeable.** Weekend and holiday quotes can print, but you
+  cannot get a fair fill.
+- **Spread ≤ 3.0 pips.** A wide spread is a hidden tax. Boxing Day-style
+  13-pip spreads would turn a 1R plan into a much larger loss.
+- **News blackout ±30 minutes, fail closed.** CPI, BoE, FOMC (including
+  minutes, when the feed labels them FOMC), and NFP can gap through a stop.
+  If the calendar cannot be loaded, the cycle HOLDs instead of guessing
+  that the diary is empty.
+- **London/NY window, 08:00–21:00 Europe/London, weekdays.** Liquidity is
+  thinner in the Asia-only hours. The clock is timezone-aware, so British
+  Summer Time does not shift the window by an hour.
+- **1% virtual risk, units rounded down.** The stop-out loss stays at or
+  under £1. Pip value is converted with the live GBP/USD mid.
+- **Atomic SL/TP.** The practice server holds the bracket the moment the
+  trade fills, even if this process dies.
+
+HOLD and BLOCKED exit **0**. Only real errors (missing token, live URL,
+HTTP failure) exit non-zero, so cron does not treat a quiet hour as a crash.
+
+### Required environment
+
+```bash
+export OANDA_API_TOKEN=...                 # practice token; never commit it
+export OANDA_ACCOUNT_ID=...                # optional; discovered if omitted
+export OANDA_ENVIRONMENT=practice
+export AUTOTRADE_ENABLED=true
+export MARKET_INTEL_CALENDAR_URL=...       # required; missing URL fails closed
+# optional:
+# export MARKET_INTEL_AUTOTRADE_JOURNAL_PATH=~/.market-intel/journal.sqlite
+# export AUTOTRADE_KILL_SWITCH_PATH=~/.market-intel/STOP
+# export AUTOTRADE_VIRTUAL_EQUITY=100
+# export AUTOTRADE_TAKE_PROFIT_R=2
+```
+
+Default journal: `~/.market-intel/journal.sqlite` (outside the repo, gitignored).
+
+### Run once, then hourly with cron
+
+```bash
+python -m market_intel.cli autotrade --once
+python -m market_intel.cli autotrade --once --json
+python -m market_intel.cli autotrade-status
+```
+
+Cron (UK time). The session gate is the real clock; this just avoids
+pointless overnight runs:
+
+```cron
+CRON_TZ=Europe/London
+0 8-20 * * 1-5 cd /path/to/market-intel-agent && .venv/bin/python -m market_intel.cli autotrade --once >> "$HOME/.market-intel/autotrade.log" 2>&1
+```
+
+`autotrade-status` prints the open trade, today's and this week's trade
+counts, realised R, win rate, average R, expectancy, progress toward 50
+closed trades, and whether the weekly stop is active.
+
 ## Tests
 
 ```bash
@@ -265,13 +371,17 @@ overlay overrides, OANDA `MockTransport`, SQLite idempotency, calendar
 fail-closed behaviour, LLM fallback, token/cost/step caps, prompt-injection
 inside the tool loop, secret redaction, TradingView auth rejection,
 `tradeable=false` and wide-spread blocks, virtual-equity sizing, atomic
-bracket payloads, incomplete-candle filtering, and the golden eval gate.
+bracket payloads, incomplete-candle filtering, Module 5 autotrade gates
+(idempotent rerun, max-open, daily/weekly stops, calendar fail-closed,
+spread, kill switch, live-URL rejection, BST session), and the golden eval gate.
 
 ## Paper-mode rules
 
 - Practice/demo only. Live OANDA (`api-fxtrade.oanda.com`) is rejected.
   Only `api-fxpractice.oanda.com` is allowed.
 - `oanda-probe` is read-only: it never calls `place_paper_order`.
+- `autotrade` places **practice** orders only when `AUTOTRADE_ENABLED=true`
+  and the kill-switch file is absent. Live trading stays impossible.
 - No secrets in git. Use `.env.example` as the template.
 - The agent and LLM runner have no `place_order` tool.
 - A crashed run resumes from the journal and does not duplicate paper orders.

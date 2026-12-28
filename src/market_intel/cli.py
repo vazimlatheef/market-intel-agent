@@ -7,11 +7,14 @@
     python -m market_intel.cli traces
     python -m market_intel.cli webhook
     python -m market_intel.cli oanda-probe
+    python -m market_intel.cli autotrade --once
+    python -m market_intel.cli autotrade-status
 
 Runs offline paper scenarios with SQLite journaling, prints expectancy
 metrics, executes the golden eval suite, and can run a mocked LLM intel
 loop with tracing. `oanda-probe` is a read-only practice snapshot.
-No live orders.
+`autotrade --once` may place a PAPER order on api-fxpractice.oanda.com
+only. Live orders stay impossible.
 """
 
 from __future__ import annotations
@@ -24,7 +27,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from market_intel.adapters.oanda import OandaPracticeAdapter
-from market_intel.config import journal_path, webhook_secret
+from market_intel.config import autotrade_journal_path, journal_path, webhook_secret
 from market_intel.eval_runner import format_report, run_evals
 from market_intel.intel.agent import ReadOnlyToolbox
 from market_intel.intel.calendar_client import ResilientCalendarClient
@@ -54,6 +57,7 @@ from market_intel.offline_llm import (
     OFFLINE_PRIMARY_MODEL,
     llm_mock_transport,
 )
+from market_intel.autotrade import run_autotrade_cycle, run_autotrade_status
 from market_intel.probe import run_oanda_probe
 from market_intel.engine import TradeCheckResult
 from market_intel.webhook.handler import handle_tradingview_webhook
@@ -477,7 +481,7 @@ def run_webhook_command(
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="market_intel",
-        description="Paper-only market intelligence CLI (Module 4).",
+        description="Paper-only market intelligence CLI (Module 5).",
     )
     sub = parser.add_subparsers(dest="command")
     demo = sub.add_parser("demo", help="Run the offline paper demo with SQLite journaling.")
@@ -510,6 +514,36 @@ def build_parser() -> argparse.ArgumentParser:
         "oanda-probe",
         help="Read-only OANDA practice snapshot: account, quote, candles, overlay.",
     )
+    autotrade = sub.add_parser(
+        "autotrade",
+        help="Run one paper autotrade cycle on the OANDA practice account.",
+    )
+    autotrade.add_argument(
+        "--once",
+        action="store_true",
+        help="Required. Run a single cycle (cron should call this hourly).",
+    )
+    autotrade.add_argument(
+        "--journal",
+        default=None,
+        help="SQLite journal path (default: ~/.market-intel/journal.sqlite).",
+    )
+    autotrade.add_argument("--json", action="store_true", help="Also print the cycle result as JSON.")
+    autotrade.add_argument(
+        "--take-profit-r",
+        default=None,
+        help="Take-profit multiple of planned risk (default: 2).",
+    )
+    status = sub.add_parser(
+        "autotrade-status",
+        help="Print open practice trade, journal stats, and whether the weekly stop is active.",
+    )
+    status.add_argument(
+        "--journal",
+        default=None,
+        help="SQLite journal path (default: ~/.market-intel/journal.sqlite).",
+    )
+    status.add_argument("--json", action="store_true", help="Also print status as JSON.")
     return parser
 
 
@@ -535,6 +569,24 @@ def main(argv: list[str] | None = None) -> int:
         )
     if args.command == "oanda-probe":
         return run_oanda_probe()
+    if args.command == "autotrade":
+        if not args.once:
+            print("autotrade requires --once (one cycle). Schedule it hourly with cron.")
+            return 1
+        result = run_autotrade_cycle(
+            once=True,
+            journal_file=autotrade_journal_path(args.journal),
+            take_profit_r=None if args.take_profit_r is None else Decimal(args.take_profit_r),
+            emit_json=bool(args.json),
+            out=print,
+        )
+        return result.exit_code
+    if args.command == "autotrade-status":
+        return run_autotrade_status(
+            journal_file=autotrade_journal_path(args.journal),
+            emit_json=bool(args.json),
+            out=print,
+        )
     parser.print_help()
     return 1
 

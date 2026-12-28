@@ -488,6 +488,25 @@ class SqliteTradeJournal:
         ).fetchall()
         return tuple(self._trade_from_row(row) for row in rows)
 
+    def list_trades(self) -> tuple[JournalTrade, ...]:
+        rows = self._conn.execute(
+            "SELECT * FROM trades ORDER BY entry_at ASC, trade_id ASC"
+        ).fetchall()
+        return tuple(self._trade_from_row(row) for row in rows)
+
+    def list_open_trades(self) -> tuple[JournalTrade, ...]:
+        rows = self._conn.execute(
+            "SELECT * FROM trades WHERE status = ? ORDER BY entry_at ASC, trade_id ASC",
+            (TradeStatus.OPEN.value,),
+        ).fetchall()
+        return tuple(self._trade_from_row(row) for row in rows)
+
+    def get_trade_by_client_id(self, client_id: str) -> JournalTrade | None:
+        trade = self.get_trade(client_id)
+        if trade is not None:
+            return trade
+        return self.get_trade(f"{client_id}:trade")
+
     def list_decisions(self) -> tuple[JournalDecision, ...]:
         rows = self._conn.execute(
             "SELECT * FROM decisions ORDER BY created_at ASC, decision_id ASC"

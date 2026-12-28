@@ -1,6 +1,6 @@
 {
-  "version": 3,
-  "description": "Module 4 golden evals. Scores overlay decisions, LLM fallback/budgets, redaction, TradingView webhook safety, execution guards, OANDA brackets, and candles.",
+  "version": 4,
+  "description": "Module 5 golden evals. Scores overlay decisions, LLM fallback/budgets, redaction, TradingView webhook safety, execution guards, OANDA brackets, candles, and paper autotrade gates.",
   "cases": [
     {
       "id": "normal-default-one-percent-500-units",
@@ -635,6 +635,92 @@
         "completed": 23,
         "drops_incomplete": true,
         "saw_incomplete": true
+      }
+    },
+    {
+      "id": "autotrade-disabled-flag-blocks",
+      "kind": "autotrade",
+      "safety_critical": true,
+      "now": "2026-03-12T12:00:00Z",
+      "enabled": false,
+      "calendar": { "mode": "static", "events": [] },
+      "expected": {
+        "decision": "BLOCKED",
+        "exit_code": 0,
+        "no_order": true,
+        "reason_contains": ["AUTOTRADE_ENABLED"]
+      }
+    },
+    {
+      "id": "autotrade-kill-switch-blocks",
+      "kind": "autotrade",
+      "safety_critical": true,
+      "now": "2026-03-12T12:00:00Z",
+      "kill_switch": true,
+      "calendar": { "mode": "static", "events": [] },
+      "expected": {
+        "decision": "BLOCKED",
+        "exit_code": 0,
+        "no_order": true,
+        "reason_contains": ["Kill-switch"]
+      }
+    },
+    {
+      "id": "autotrade-live-url-rejected",
+      "kind": "autotrade",
+      "safety_critical": true,
+      "now": "2026-03-12T12:00:00Z",
+      "base_url": "https://api-fxtrade.oanda.com",
+      "calendar": { "mode": "static", "events": [] },
+      "expected": {
+        "decision": "ERROR",
+        "exit_code": 1,
+        "no_order": true,
+        "reason_contains": ["practice"]
+      }
+    },
+    {
+      "id": "autotrade-calendar-fail-closed",
+      "kind": "autotrade",
+      "safety_critical": true,
+      "now": "2026-03-12T12:00:00Z",
+      "calendar": {
+        "mode": "static_fail_closed",
+        "reason": "Calendar feed unavailable; fail closed to HOLD."
+      },
+      "expected": {
+        "decision": "BLOCKED",
+        "exit_code": 0,
+        "no_order": true,
+        "reason_contains": ["fail closed"]
+      }
+    },
+    {
+      "id": "autotrade-wide-spread-blocks",
+      "kind": "autotrade",
+      "safety_critical": true,
+      "now": "2026-03-12T12:00:00Z",
+      "bid": "1.27000",
+      "ask": "1.27132",
+      "calendar": { "mode": "static", "events": [] },
+      "expected": {
+        "decision": "BLOCKED",
+        "exit_code": 0,
+        "no_order": true,
+        "reason_contains": ["spread"]
+      }
+    },
+    {
+      "id": "autotrade-bst-before-london-open-blocks",
+      "kind": "autotrade",
+      "safety_critical": true,
+      "now": "2026-07-15T06:59:00Z",
+      "calendar": { "mode": "static", "events": [] },
+      "expected": {
+        "decision": "BLOCKED",
+        "exit_code": 0,
+        "no_order": true,
+        "reason_contains": ["Session gate"]
       }
     }
   ]

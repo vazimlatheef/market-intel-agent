@@ -27,6 +27,15 @@ OANDA_ACCOUNT_ID_ENV = "OANDA_ACCOUNT_ID"
 OANDA_ENVIRONMENT_ENV = "OANDA_ENVIRONMENT"
 VIRTUAL_EQUITY_CAP_ENV = "MARKET_INTEL_VIRTUAL_EQUITY_CAP"
 MAX_SPREAD_PIPS_ENV = "MARKET_INTEL_MAX_SPREAD_PIPS"
+AUTOTRADE_ENABLED_ENV = "AUTOTRADE_ENABLED"
+AUTOTRADE_KILL_SWITCH_ENV = "AUTOTRADE_KILL_SWITCH_PATH"
+AUTOTRADE_JOURNAL_PATH_ENV = "MARKET_INTEL_AUTOTRADE_JOURNAL_PATH"
+AUTOTRADE_VIRTUAL_EQUITY_ENV = "AUTOTRADE_VIRTUAL_EQUITY"
+AUTOTRADE_TP_R_ENV = "AUTOTRADE_TAKE_PROFIT_R"
+DEFAULT_AUTOTRADE_JOURNAL_PATH = Path.home() / ".market-intel" / "journal.sqlite"
+DEFAULT_KILL_SWITCH_PATH = Path.home() / ".market-intel" / "STOP"
+DEFAULT_AUTOTRADE_VIRTUAL_EQUITY = "100"
+DEFAULT_TAKE_PROFIT_R = "2"
 
 
 def journal_path(override: str | Path | None = None) -> str:
@@ -78,3 +87,48 @@ def virtual_equity_cap() -> str:
 
 def max_spread_pips() -> str:
     return os.environ.get(MAX_SPREAD_PIPS_ENV, "").strip()
+
+
+def autotrade_enabled() -> bool:
+    """True only when AUTOTRADE_ENABLED is exactly 'true' (case-insensitive)."""
+
+    return os.environ.get(AUTOTRADE_ENABLED_ENV, "").strip().lower() == "true"
+
+
+def autotrade_kill_switch_path(override: str | Path | None = None) -> Path:
+    if override is not None and str(override):
+        return Path(override).expanduser()
+    env_value = os.environ.get(AUTOTRADE_KILL_SWITCH_ENV, "").strip()
+    if env_value:
+        return Path(env_value).expanduser()
+    return DEFAULT_KILL_SWITCH_PATH
+
+
+def autotrade_journal_path(override: str | Path | None = None) -> str:
+    """Resolve the Module 5 journal path. Default lives outside the repo."""
+
+    if override is not None and str(override):
+        return str(Path(override).expanduser())
+    env_value = os.environ.get(AUTOTRADE_JOURNAL_PATH_ENV, "").strip()
+    if env_value:
+        return str(Path(env_value).expanduser())
+    return str(DEFAULT_AUTOTRADE_JOURNAL_PATH)
+
+
+def autotrade_virtual_equity(override: str | None = None) -> str:
+    if override:
+        return override
+    env_value = os.environ.get(AUTOTRADE_VIRTUAL_EQUITY_ENV, "").strip()
+    if env_value:
+        return env_value
+    cap = virtual_equity_cap()
+    if cap:
+        return cap
+    return DEFAULT_AUTOTRADE_VIRTUAL_EQUITY
+
+
+def autotrade_take_profit_r(override: str | None = None) -> str:
+    if override:
+        return override
+    env_value = os.environ.get(AUTOTRADE_TP_R_ENV, "").strip()
+    return env_value or DEFAULT_TAKE_PROFIT_R
