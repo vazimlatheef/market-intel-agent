@@ -4,6 +4,7 @@ from market_intel.intel.agent import MarketIntelAgent, MarketIntelDecision, Tool
 from market_intel.intel.calendar import BLACKOUT_WINDOW, is_blackout, pair_in_blackout
 from market_intel.intel.calendar_client import ResilientCalendarClient
 from market_intel.intel.calendar_port import CalendarFetchResult, CalendarPort, StaticCalendar
+from market_intel.intel.forexfactory import ForexFactoryCalendarClient
 
 __all__ = [
     "BLACKOUT_WINDOW",
@@ -11,6 +12,7 @@ __all__ = [
     "CalendarPort",
     "MarketIntelAgent",
     "MarketIntelDecision",
+    "ForexFactoryCalendarClient",
     "ResilientCalendarClient",
     "StaticCalendar",
     "ToolCallRecord",

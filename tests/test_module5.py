@@ -390,7 +390,17 @@ def test_calendar_fail_closed_blocks(tmp_path: Path) -> None:
 
 def test_missing_calendar_url_fail_closed(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.delenv("MARKET_INTEL_CALENDAR_URL", raising=False)
-    result, captured = _run(tmp_path, calendar=None)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        del request
+        return httpx.Response(503, json={"error": "unavailable"})
+
+    result, captured = _run(
+        tmp_path,
+        calendar=None,
+        calendar_transport=httpx.MockTransport(handler),
+        calendar_cache_path=tmp_path / "missing-ff.json",
+    )
     assert result.decision == "BLOCKED"
     assert "Fail closed" in result.reason or "fail closed" in result.reason.lower()
     assert captured == []

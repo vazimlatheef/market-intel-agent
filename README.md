@@ -122,9 +122,13 @@ Default journal path: `data/trade_journal.db` (gitignored). Tests use `:memory:`
 
 ### Harness engineering and failure recovery
 
-`ResilientCalendarClient` and `OpenAICompatibleLLMClient` share the same
-httpx harness: strict timeouts, bounded retries on `429`/`5xx`/timeouts,
-Pydantic v2 validation, and `httpx.MockTransport` in tests.
+`ResilientCalendarClient`, `ForexFactoryCalendarClient`, and
+`OpenAICompatibleLLMClient` share the same httpx harness: strict timeouts,
+bounded retries on `429`/`5xx`/timeouts, Pydantic v2 validation, and
+`httpx.MockTransport` in tests. Autotrade defaults to the public
+ForexFactory weekly JSON, caches it for an hour under
+`~/.market-intel/ff_calendar.json`, and may reuse a cache younger than six
+hours if a later fetch fails.
 
 ## Module 3 AI-infra concepts
 
@@ -307,10 +311,10 @@ Each hour, `autotrade --once`:
   cannot get a fair fill.
 - **Spread ≤ 3.0 pips.** A wide spread is a hidden tax. Boxing Day-style
   13-pip spreads would turn a 1R plan into a much larger loss.
-- **News blackout ±30 minutes, fail closed.** CPI, BoE, FOMC (including
-  minutes, when the feed labels them FOMC), and NFP can gap through a stop.
-  If the calendar cannot be loaded, the cycle HOLDs instead of guessing
-  that the diary is empty.
+- **News blackout ±30 minutes, fail closed.** Any HIGH-impact print for GBP
+  or USD can gap through a stop, including CPI, BoE, FOMC minutes, NFP, and
+  other red-folder events. If the calendar cannot be loaded, the cycle HOLDs
+  instead of guessing that the diary is empty.
 - **London/NY window, 08:00–21:00 Europe/London, weekdays.** Liquidity is
   thinner in the Asia-only hours. The clock is timezone-aware, so British
   Summer Time does not shift the window by an hour.
@@ -329,7 +333,10 @@ export OANDA_API_TOKEN=...                 # practice token; never commit it
 export OANDA_ACCOUNT_ID=...                # optional; discovered if omitted
 export OANDA_ENVIRONMENT=practice
 export AUTOTRADE_ENABLED=true
-export MARKET_INTEL_CALENDAR_URL=...       # required; missing URL fails closed
+# Calendar: leave MARKET_INTEL_CALENDAR_URL empty to use the free ForexFactory
+# weekly JSON. Set the URL only if you run your own validated feed.
+# export MARKET_INTEL_CALENDAR_SOURCE=forexfactory
+# export MARKET_INTEL_CALENDAR_CACHE_PATH=~/.market-intel/ff_calendar.json
 # optional:
 # export MARKET_INTEL_AUTOTRADE_JOURNAL_PATH=~/.market-intel/journal.sqlite
 # export AUTOTRADE_KILL_SWITCH_PATH=~/.market-intel/STOP
