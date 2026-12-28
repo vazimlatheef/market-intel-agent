@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 
 import httpx
@@ -18,9 +19,52 @@ from market_intel.intel.forexfactory import (
 )
 from market_intel.models import EventKind, Impact
 from market_intel.offline import DEMO_ACCOUNT_ID, DEMO_TOKEN, oanda_practice_mock_transport
-from tests.test_module5 import pullback_h1_candles
 
 NOW = datetime(2026, 3, 12, 12, 0, tzinfo=timezone.utc)
+
+
+def _pullback_h1_candles(*, now: datetime = NOW, count: int = 24) -> list[dict]:
+    """Local candle helper so CI pytest does not import the tests package."""
+
+    origin = now - timedelta(hours=count + 1)
+    rows: list[dict] = []
+    for index in range(count):
+        close_px = Decimal("1.26000") + (Decimal(index) * Decimal("0.00040"))
+        open_px = close_px - Decimal("0.00020")
+        high_px = close_px + Decimal("0.00015")
+        low_px = open_px - Decimal("0.00010")
+        stamp = origin + timedelta(hours=index)
+        rows.append(
+            {
+                "complete": True,
+                "volume": 1000 + index,
+                "time": stamp.isoformat().replace("+00:00", "Z"),
+                "mid": {
+                    "o": f"{open_px:.5f}",
+                    "h": f"{high_px:.5f}",
+                    "l": f"{low_px:.5f}",
+                    "c": f"{close_px:.5f}",
+                },
+            }
+        )
+    last = rows[-1]
+    last["mid"]["l"] = "1.26600"
+    forming_time = origin + timedelta(hours=count)
+    last_close = Decimal(last["mid"]["c"])
+    rows.append(
+        {
+            "complete": False,
+            "volume": 12,
+            "time": forming_time.isoformat().replace("+00:00", "Z"),
+            "mid": {
+                "o": f"{last_close:.5f}",
+                "h": f"{last_close + Decimal('0.01000'):.5f}",
+                "l": f"{last_close - Decimal('0.01000'):.5f}",
+                "c": f"{last_close + Decimal('0.00900'):.5f}",
+            },
+        }
+    )
+    return rows
 
 SAMPLE_ROWS = [
     {
@@ -239,7 +283,7 @@ def test_autotrade_missing_url_uses_forexfactory_not_hard_fail(tmp_path: Path, m
         api_token=DEMO_TOKEN,
         account_id=DEMO_ACCOUNT_ID,
         transport=oanda_practice_mock_transport(
-            candles=pullback_h1_candles(),
+            candles=_pullback_h1_candles(),
             captured_orders=captured,
         ),
         calendar=None,
