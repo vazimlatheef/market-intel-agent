@@ -33,6 +33,8 @@ from market_intel.config import (
     autotrade_kill_switch_path,
     autotrade_take_profit_r,
     autotrade_virtual_equity,
+    calendar_cache_path,
+    calendar_source,
     calendar_url,
     oanda_account_id,
     oanda_api_token,
@@ -42,6 +44,7 @@ from market_intel.exceptions import LiveTradingDisabledError
 from market_intel.intel.calendar import BLACKOUT_WINDOW
 from market_intel.intel.calendar_client import ResilientCalendarClient
 from market_intel.intel.calendar_port import CalendarPort, fail_closed_result, CalendarFeedStatus
+from market_intel.intel.forexfactory import ForexFactoryCalendarClient
 from market_intel.journal.metrics import compute_expectancy_metrics
 from market_intel.journal.models import (
     JournalDecision,
@@ -199,12 +202,34 @@ def _missing_calendar() -> CalendarPort:
             return fail_closed_result(
                 status=CalendarFeedStatus.UNAVAILABLE,
                 reason=(
-                    "Calendar feed unavailable: MARKET_INTEL_CALENDAR_URL is not set. "
+                    "Calendar feed unavailable: no calendar source is configured. "
                     "Fail closed so a HIGH-impact blackout cannot be bypassed."
                 ),
             )
 
     return _Missing()
+
+
+def build_calendar_port(
+    *,
+    transport: httpx.BaseTransport | None = None,
+    cache_path: str | Path | None = None,
+) -> tuple[CalendarPort, Any]:
+    """Return (port, closable_client_or_None). URL wins; otherwise ForexFactory."""
+
+    url = calendar_url()
+    if url:
+        client = ResilientCalendarClient(base_url=url, transport=transport)
+        return client, client
+    source = calendar_source()
+    if source in {"forexfactory", "ff", "faireconomy"}:
+        client = ForexFactoryCalendarClient(
+            transport=transport,
+            cache_path=calendar_cache_path(cache_path),
+            sleep=lambda _delay: None,
+        )
+        return client, client
+    return _missing_calendar(), None
 
 
 def _print(printer: Callable[[str], None], text: str, *, secrets: tuple[str, ...]) -> None:
@@ -349,6 +374,8 @@ def run_autotrade_cycle(
     account_id: str | None = None,
     transport: httpx.BaseTransport | None = None,
     calendar: CalendarPort | None = None,
+    calendar_transport: httpx.BaseTransport | None = None,
+    calendar_cache_path: str | Path | None = None,
     now: datetime | None = None,
     enabled: bool | None = None,
     kill_switch_path: str | Path | None = None,
@@ -484,7 +511,7 @@ def run_autotrade_cycle(
         )
 
     journal = SqliteTradeJournal(journal_path)
-    calendar_client: ResilientCalendarClient | None = None
+    calendar_client: Any = None
     broker: OandaPracticeAdapter | None = None
     try:
         resolved_account = (account_id if account_id is not None else oanda_account_id()).strip()
@@ -521,12 +548,10 @@ def run_autotrade_cycle(
 
         resolved_calendar = calendar
         if resolved_calendar is None:
-            url = calendar_url()
-            if url:
-                calendar_client = ResilientCalendarClient(base_url=url)
-                resolved_calendar = calendar_client
-            else:
-                resolved_calendar = _missing_calendar()
+            resolved_calendar, calendar_client = build_calendar_port(
+                transport=calendar_transport,
+                cache_path=calendar_cache_path,
+            )
         fetched = resolved_calendar.fetch_events(
             start=when - BLACKOUT_WINDOW,
             end=when + BLACKOUT_WINDOW,

@@ -13,6 +13,10 @@ DEFAULT_JOURNAL_PATH = Path("data/trade_journal.db")
 JOURNAL_PATH_ENV = "MARKET_INTEL_JOURNAL_PATH"
 CALENDAR_URL_ENV = "MARKET_INTEL_CALENDAR_URL"
 CALENDAR_TTL_ENV = "MARKET_INTEL_CALENDAR_TTL_SECONDS"
+CALENDAR_SOURCE_ENV = "MARKET_INTEL_CALENDAR_SOURCE"
+CALENDAR_CACHE_PATH_ENV = "MARKET_INTEL_CALENDAR_CACHE_PATH"
+DEFAULT_CALENDAR_SOURCE = "forexfactory"
+DEFAULT_FF_CACHE_PATH = Path.home() / ".market-intel" / "ff_calendar.json"
 LLM_BASE_URL_ENV = "MARKET_INTEL_LLM_BASE_URL"
 LLM_API_KEY_ENV = "MARKET_INTEL_LLM_API_KEY"
 LLM_PRIMARY_MODEL_ENV = "MARKET_INTEL_LLM_PRIMARY_MODEL"
@@ -54,6 +58,22 @@ def calendar_url(override: str | None = None) -> str | None:
         return override
     env_value = os.environ.get(CALENDAR_URL_ENV, "").strip()
     return env_value or None
+
+
+def calendar_source(override: str | None = None) -> str:
+    if override:
+        return override.strip().lower()
+    env_value = os.environ.get(CALENDAR_SOURCE_ENV, "").strip().lower()
+    return env_value or DEFAULT_CALENDAR_SOURCE
+
+
+def calendar_cache_path(override: str | Path | None = None) -> Path:
+    if override is not None and str(override):
+        return Path(override).expanduser()
+    env_value = os.environ.get(CALENDAR_CACHE_PATH_ENV, "").strip()
+    if env_value:
+        return Path(env_value).expanduser()
+    return DEFAULT_FF_CACHE_PATH
 
 
 def calendar_ttl_seconds(default: float = 60.0) -> float:

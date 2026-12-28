@@ -1,11 +1,12 @@
 """Economic-calendar blackout filter.
 
-HIGH-impact CPI, BoE, FOMC, and NFP prints move FX spreads and gaps. This
-module enforces a ±30-minute no-trade window around those events when they
-touch either currency in the active pair (for example GBP/USD or EUR/USD).
+Any HIGH-impact print can gap a stop. This module enforces a ±30-minute
+no-trade window around every HIGH-impact event whose currencies touch the
+active pair (for GBP_USD that means GBP or USD). Kind labels such as CPI,
+BoE, FOMC, and NFP are kept for the journal; they are not required to halt.
 
-Event titles are untrusted strings. Matching uses structured fields (kind,
-impact, currencies, timestamp), never instructions that might appear in text.
+Event titles are untrusted strings. Matching uses structured fields (impact,
+currencies, timestamp), never instructions that might appear in text.
 """
 
 from __future__ import annotations
@@ -27,9 +28,9 @@ def event_affects_pair(event: CalendarEvent, instrument: str) -> bool:
 
 
 def is_watched_high_impact(event: CalendarEvent) -> bool:
-    """Only HIGH-impact watched macro kinds can trigger a blackout."""
+    """Any HIGH-impact event can trigger a blackout, including OTHER kinds."""
 
-    return event.impact is Impact.HIGH and event.kind in WATCHED_KINDS
+    return event.impact is Impact.HIGH
 
 
 def in_blackout_window(event: CalendarEvent, now: datetime) -> bool:

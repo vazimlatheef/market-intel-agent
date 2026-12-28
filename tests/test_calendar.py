@@ -63,9 +63,11 @@ def test_watched_high_impact_kinds_block_when_currency_matches(kind: EventKind) 
     assert is_blackout(event, "GBP/USD", NOW) is True
 
 
-def test_other_high_impact_kind_is_not_in_module_1_watch_set() -> None:
-    event = _event(kind=EventKind.OTHER, currencies=("USD",))
-    assert is_blackout(event, "GBP/USD", NOW) is False
+def test_other_high_impact_kind_blackouts_when_currency_matches() -> None:
+    event = _event(kind=EventKind.OTHER, currencies=("USD",), name="Retail Sales")
+    assert is_blackout(event, "GBP/USD", NOW) is True
+    gbp = _event(kind=EventKind.OTHER, currencies=("GBP",), name="UK GDP")
+    assert is_blackout(gbp, "GBP/USD", NOW) is True
 
 
 def test_naive_now_is_rejected() -> None:
