@@ -34,6 +34,9 @@ def log_live_candidate(
     decision_id: str | None = None,
     trade_id: str | None = None,
     take_profit_r: Decimal = TAKE_PROFIT_R,
+    minutes_to_nearest_news: Decimal | None = None,
+    in_news_blackout_30m: bool | None = None,
+    in_news_blackout_15m: bool | None = None,
 ) -> CandleFeature | None:
     """Persist one demo candidate. Returns None when the signal is not BUY/SELL."""
 
@@ -91,5 +94,8 @@ def log_live_candidate(
             stop_pips=Decimal(stop_pips),
             decision_id=decision_id,
             trade_id=trade_id,
+            minutes_to_nearest_news=minutes_to_nearest_news,
+            in_news_blackout_30m=in_news_blackout_30m,
+            in_news_blackout_15m=in_news_blackout_15m,
         )
     )

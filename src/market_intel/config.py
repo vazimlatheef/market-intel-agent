@@ -37,6 +37,9 @@ AUTOTRADE_JOURNAL_PATH_ENV = "MARKET_INTEL_AUTOTRADE_JOURNAL_PATH"
 AUTOTRADE_VIRTUAL_EQUITY_ENV = "AUTOTRADE_VIRTUAL_EQUITY"
 AUTOTRADE_TP_R_ENV = "AUTOTRADE_TAKE_PROFIT_R"
 AUTOTRADE_WEEKLY_LOSS_LIMIT_ENV = "AUTOTRADE_WEEKLY_LOSS_LIMIT_FRACTION"
+AUTOTRADE_DAILY_LOSS_LIMIT_ENV = "AUTOTRADE_DAILY_LOSS_LIMIT_FRACTION"
+AUTOTRADE_MAX_TRADES_PER_DAY_ENV = "AUTOTRADE_MAX_TRADES_PER_DAY"
+AUTOTRADE_NEWS_BLACKOUT_MINUTES_ENV = "AUTOTRADE_NEWS_BLACKOUT_MINUTES"
 DEFAULT_AUTOTRADE_JOURNAL_PATH = Path.home() / ".market-intel" / "journal.sqlite"
 DEFAULT_RESEARCH_DB_PATH = Path.home() / ".market-intel" / "research.sqlite"
 RESEARCH_DB_PATH_ENV = "MARKET_INTEL_RESEARCH_DB_PATH"
@@ -44,7 +47,12 @@ DEFAULT_KILL_SWITCH_PATH = Path.home() / ".market-intel" / "STOP"
 DEFAULT_AUTOTRADE_VIRTUAL_EQUITY = "100"
 DEFAULT_TAKE_PROFIT_R = "2"
 DEFAULT_WEEKLY_LOSS_LIMIT_FRACTION = "0.05"
-_DISABLED_WEEKLY_LIMIT_TOKENS = frozenset({"0", "0.0", "0.00", "disabled", "none", "off", "false"})
+DEFAULT_DAILY_LOSS_LIMIT_FRACTION = "0.03"
+DEFAULT_MAX_TRADES_PER_DAY = "3"
+DEFAULT_NEWS_BLACKOUT_MINUTES = "30"
+DEFAULT_MAX_SPREAD_PIPS = "3.0"
+_DISABLED_PRACTICE_TOKENS = frozenset({"0", "0.0", "0.00", "disabled", "none", "off", "false"})
+_DISABLED_WEEKLY_LIMIT_TOKENS = _DISABLED_PRACTICE_TOKENS
 
 
 def journal_path(override: str | Path | None = None) -> str:
@@ -112,6 +120,60 @@ def virtual_equity_cap() -> str:
 
 def max_spread_pips() -> str:
     return os.environ.get(MAX_SPREAD_PIPS_ENV, "").strip()
+
+
+def _raw_env(name: str, override: str | None = None) -> str:
+    if override is not None:
+        return str(override).strip()
+    return os.environ.get(name, "").strip()
+
+
+def practice_limit_disabled(raw: str) -> bool:
+    return raw.strip().lower() in _DISABLED_PRACTICE_TOKENS
+
+
+def autotrade_daily_loss_limit_fraction(override: str | None = None) -> str | None:
+    """Resolve the practice daily loss cap. Unset keeps the default `0.03`."""
+
+    raw = _raw_env(AUTOTRADE_DAILY_LOSS_LIMIT_ENV, override)
+    if not raw:
+        return DEFAULT_DAILY_LOSS_LIMIT_FRACTION
+    if practice_limit_disabled(raw):
+        return None
+    return raw
+
+
+def autotrade_max_trades_per_day(override: str | None = None) -> str | None:
+    """Resolve the practice daily trade cap. Unset keeps the default `3`."""
+
+    raw = _raw_env(AUTOTRADE_MAX_TRADES_PER_DAY_ENV, override)
+    if not raw:
+        return DEFAULT_MAX_TRADES_PER_DAY
+    if practice_limit_disabled(raw):
+        return None
+    return raw
+
+
+def autotrade_news_blackout_minutes(override: str | None = None) -> str | None:
+    """Resolve the practice news blackout window. Unset keeps the default `30`."""
+
+    raw = _raw_env(AUTOTRADE_NEWS_BLACKOUT_MINUTES_ENV, override)
+    if not raw:
+        return DEFAULT_NEWS_BLACKOUT_MINUTES
+    if practice_limit_disabled(raw):
+        return None
+    return raw
+
+
+def practice_max_spread_pips(override: str | None = None) -> str | None:
+    """Resolve the practice spread cap. Unset keeps the default `3.0`."""
+
+    raw = _raw_env(MAX_SPREAD_PIPS_ENV, override)
+    if not raw:
+        return DEFAULT_MAX_SPREAD_PIPS
+    if practice_limit_disabled(raw):
+        return None
+    return raw
 
 
 def autotrade_enabled() -> bool:

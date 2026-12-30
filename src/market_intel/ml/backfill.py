@@ -18,6 +18,8 @@ from market_intel.adapters.oanda import (
 )
 from market_intel.config import oanda_account_id, oanda_api_token, research_db_path
 from market_intel.exceptions import LiveTradingDisabledError
+from market_intel.intel.calendar import NEWS_TAG_LOOKAROUND, news_proximity
+from market_intel.intel.calendar_port import CalendarPort
 from market_intel.ml.features import (
     FEATURE_VERSION,
     MIN_FEATURE_CANDLES,
@@ -71,6 +73,7 @@ def run_ml_backfill(
     transport: httpx.BaseTransport | None = None,
     now: datetime | None = None,
     base_url: str = PRACTICE_BASE_URL,
+    calendar: CalendarPort | None = None,
     out: Callable[[str], None] | None = None,
 ) -> int:
     printer = out or print
@@ -126,6 +129,18 @@ def run_ml_backfill(
         )
         completed = tuple(row for row in mba if row.complete is True)
         mids = mba_to_mid_candles(completed)
+        calendar_events = ()
+        if calendar is not None:
+            try:
+                fetched = calendar.fetch_events(
+                    start=window_start - NEWS_TAG_LOOKAROUND,
+                    end=when + NEWS_TAG_LOOKAROUND,
+                    instrument=BACKFILL_INSTRUMENT,
+                )
+                if not fetched.fail_closed:
+                    calendar_events = fetched.events
+            except Exception:  # noqa: BLE001 — missing news tags must not fail the backfill
+                calendar_events = ()
         for index, bar in enumerate(completed):
             decision_at = _decision_time(bar)
             if decision_at < window_start or decision_at > when:
@@ -168,6 +183,7 @@ def run_ml_backfill(
                 source=FeatureSource.BACKTEST.value,
             )
             already = store.get_feature_by_key(key)
+            tags = news_proximity(calendar_events, BACKFILL_INSTRUMENT, decision_at)
             stored = store.record_feature(
                 CandleFeature(
                     feature_id=str(uuid.uuid4()),
@@ -187,6 +203,9 @@ def run_ml_backfill(
                     stop_price=Decimal(stop_price),
                     target_price=Decimal(target_price),
                     stop_pips=proposal.stop_pips,
+                    minutes_to_nearest_news=tags.minutes_to_nearest_news,
+                    in_news_blackout_30m=tags.in_news_blackout_30m,
+                    in_news_blackout_15m=tags.in_news_blackout_15m,
                 )
             )
             if already is None:

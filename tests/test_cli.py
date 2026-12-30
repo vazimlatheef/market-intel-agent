@@ -54,6 +54,7 @@ def test_cli_without_command_prints_help(capsys) -> None:
     assert "ml-backfill" in text
     assert "ml-status" in text
     assert "shadow-status" in text
+    assert "leverage-report" in text
 
 
 def test_cli_intel_traces_and_webhook(capsys, tmp_path) -> None:

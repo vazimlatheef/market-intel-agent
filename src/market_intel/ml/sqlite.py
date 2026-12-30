@@ -44,6 +44,9 @@ CREATE TABLE IF NOT EXISTS candle_features (
     stop_pips TEXT NOT NULL,
     decision_id TEXT,
     trade_id TEXT,
+    minutes_to_nearest_news REAL,
+    in_news_blackout_30m INTEGER,
+    in_news_blackout_15m INTEGER,
     paper INTEGER NOT NULL DEFAULT 1 CHECK (paper = 1),
     UNIQUE (
         instrument, timeframe, candle_open_time, strategy_name,
@@ -104,10 +107,46 @@ CREATE TABLE IF NOT EXISTS shadow_trades (
     exit_time TEXT,
     exit_price TEXT,
     net_r TEXT,
+    minutes_to_nearest_news REAL,
+    in_news_blackout_30m INTEGER,
+    in_news_blackout_15m INTEGER,
     paper INTEGER NOT NULL DEFAULT 1 CHECK (paper = 1),
     UNIQUE (strategy_name, candle_open_time)
 );
+
+CREATE TABLE IF NOT EXISTS leverage_simulations (
+    sim_id TEXT PRIMARY KEY,
+    source TEXT NOT NULL,
+    strategy_name TEXT NOT NULL,
+    source_trade_id TEXT NOT NULL,
+    tier TEXT NOT NULL,
+    entry_time TEXT NOT NULL,
+    exit_time TEXT,
+    net_r TEXT NOT NULL,
+    equity_before TEXT NOT NULL,
+    equity_after TEXT NOT NULL,
+    pnl_gbp TEXT NOT NULL,
+    risk_fraction TEXT NOT NULL,
+    units INTEGER NOT NULL,
+    notional_gbp TEXT NOT NULL,
+    leverage_used TEXT NOT NULL,
+    margin_required TEXT NOT NULL,
+    stop_pips TEXT NOT NULL,
+    margin_call INTEGER NOT NULL,
+    blown_up INTEGER NOT NULL,
+    minutes_to_nearest_news REAL,
+    in_news_blackout_30m INTEGER,
+    in_news_blackout_15m INTEGER,
+    paper INTEGER NOT NULL DEFAULT 1 CHECK (paper = 1),
+    UNIQUE (source, source_trade_id, tier)
+);
 """
+
+_NEWS_COLUMNS = (
+    ("minutes_to_nearest_news", "REAL"),
+    ("in_news_blackout_30m", "INTEGER"),
+    ("in_news_blackout_15m", "INTEGER"),
+)
 
 
 def _iso(value: datetime) -> str:
@@ -121,6 +160,31 @@ def _parse_dt(value: str) -> datetime:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
     return parsed
+
+
+def _optional_decimal(value: object) -> Decimal | None:
+    if value is None or value == "":
+        return None
+    return Decimal(str(value))
+
+
+def _optional_bool(value: object) -> bool | None:
+    if value is None or value == "":
+        return None
+    return bool(int(value))
+
+
+def _bool_to_sql(value: bool | None) -> int | None:
+    if value is None:
+        return None
+    return int(value)
+
+
+def _row_get(row: sqlite3.Row, name: str) -> object:
+    try:
+        return row[name]
+    except (IndexError, KeyError):
+        return None
 
 
 def _shadow_from_row(row: sqlite3.Row) -> ShadowTrade:
@@ -150,6 +214,9 @@ def _shadow_from_row(row: sqlite3.Row) -> ShadowTrade:
         exit_time=_parse_dt(row["exit_time"]) if row["exit_time"] else None,
         exit_price=Decimal(row["exit_price"]) if row["exit_price"] else None,
         net_r=Decimal(row["net_r"]) if row["net_r"] not in (None, "") else None,
+        minutes_to_nearest_news=_optional_decimal(_row_get(row, "minutes_to_nearest_news")),
+        in_news_blackout_30m=_optional_bool(_row_get(row, "in_news_blackout_30m")),
+        in_news_blackout_15m=_optional_bool(_row_get(row, "in_news_blackout_15m")),
         paper=True,
     )
 
@@ -167,7 +234,22 @@ class SqliteResearchStore:
         if self.path != ":memory:":
             self._conn.execute("PRAGMA journal_mode = WAL")
         self._conn.executescript(SCHEMA)
+        self._migrate_news_columns()
         self._conn.commit()
+
+    def _table_columns(self, table: str) -> set[str]:
+        return {row[1] for row in self._conn.execute(f"PRAGMA table_info({table})").fetchall()}
+
+    def _migrate_news_columns(self) -> None:
+        """Add nullable news tags to existing research files without dropping rows."""
+
+        for table in ("candle_features", "shadow_trades"):
+            columns = self._table_columns(table)
+            if not columns:
+                continue
+            for name, decl in _NEWS_COLUMNS:
+                if name not in columns:
+                    self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
 
     def close(self) -> None:
         self._conn.close()
@@ -189,8 +271,9 @@ class SqliteResearchStore:
                     feature_id, idempotency_key, instrument, timeframe, candle_open_time,
                     decision_time, strategy_name, strategy_version, feature_version,
                     side, source, features_json, entry_bid, entry_ask, stop_price,
-                    target_price, stop_pips, decision_id, trade_id, paper
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                    target_price, stop_pips, decision_id, trade_id,
+                    minutes_to_nearest_news, in_news_blackout_30m, in_news_blackout_15m, paper
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
                 """,
                 (
                     feature.feature_id,
@@ -212,6 +295,9 @@ class SqliteResearchStore:
                     str(feature.stop_pips),
                     feature.decision_id,
                     feature.trade_id,
+                    None if feature.minutes_to_nearest_news is None else str(feature.minutes_to_nearest_news),
+                    _bool_to_sql(feature.in_news_blackout_30m),
+                    _bool_to_sql(feature.in_news_blackout_15m),
                 ),
             )
             self._conn.commit()
@@ -411,6 +497,9 @@ class SqliteResearchStore:
             stop_pips=Decimal(row["stop_pips"]),
             decision_id=row["decision_id"],
             trade_id=row["trade_id"],
+            minutes_to_nearest_news=_optional_decimal(_row_get(row, "minutes_to_nearest_news")),
+            in_news_blackout_30m=_optional_bool(_row_get(row, "in_news_blackout_30m")),
+            in_news_blackout_15m=_optional_bool(_row_get(row, "in_news_blackout_15m")),
             paper=True,
         )
 
@@ -439,8 +528,9 @@ class SqliteResearchStore:
                     status, entry_time, entry_price, entry_bid, entry_ask,
                     stop_price, target_price, stop_pips, spread_pips, spread_cost_r,
                     virtual_equity, risk_fraction, units, exit_time, exit_price,
-                    net_r, paper
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                    net_r, minutes_to_nearest_news, in_news_blackout_30m,
+                    in_news_blackout_15m, paper
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
                 """,
                 (
                     trade.trade_id,
@@ -468,6 +558,9 @@ class SqliteResearchStore:
                     None if trade.exit_time is None else _iso(trade.exit_time),
                     None if trade.exit_price is None else str(trade.exit_price),
                     None if trade.net_r is None else str(trade.net_r),
+                    None if trade.minutes_to_nearest_news is None else str(trade.minutes_to_nearest_news),
+                    _bool_to_sql(trade.in_news_blackout_30m),
+                    _bool_to_sql(trade.in_news_blackout_15m),
                 ),
             )
             self._conn.commit()
@@ -546,3 +639,87 @@ class SqliteResearchStore:
         loaded = self.get_shadow_trade(trade.trade_id)
         assert loaded is not None
         return loaded
+
+    def replace_leverage_simulations(self, rows: tuple[object, ...]) -> None:
+        """Replace persisted leverage rows so a report rerun stays idempotent."""
+
+        from market_intel.leverage.models import LeverageTradeSim
+
+        self._conn.execute("DELETE FROM leverage_simulations")
+        for item in rows:
+            row = item if isinstance(item, LeverageTradeSim) else LeverageTradeSim.model_validate(item)
+            self._conn.execute(
+                """
+                INSERT INTO leverage_simulations (
+                    sim_id, source, strategy_name, source_trade_id, tier, entry_time,
+                    exit_time, net_r, equity_before, equity_after, pnl_gbp, risk_fraction,
+                    units, notional_gbp, leverage_used, margin_required, stop_pips,
+                    margin_call, blown_up, minutes_to_nearest_news, in_news_blackout_30m,
+                    in_news_blackout_15m, paper
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                """,
+                (
+                    row.sim_id,
+                    row.source,
+                    row.strategy_name,
+                    row.source_trade_id,
+                    row.tier,
+                    _iso(row.entry_time),
+                    None if row.exit_time is None else _iso(row.exit_time),
+                    str(row.net_r),
+                    str(row.equity_before),
+                    str(row.equity_after),
+                    str(row.pnl_gbp),
+                    str(row.risk_fraction),
+                    row.units,
+                    str(row.notional_gbp),
+                    str(row.leverage_used),
+                    str(row.margin_required),
+                    str(row.stop_pips),
+                    int(row.margin_call),
+                    int(row.blown_up),
+                    None if row.minutes_to_nearest_news is None else str(row.minutes_to_nearest_news),
+                    _bool_to_sql(row.in_news_blackout_30m),
+                    _bool_to_sql(row.in_news_blackout_15m),
+                ),
+            )
+        self._conn.commit()
+
+    def list_leverage_simulations(self) -> tuple[object, ...]:
+        from market_intel.leverage.models import LeverageTradeSim
+
+        rows = self._conn.execute(
+            """
+            SELECT * FROM leverage_simulations
+            ORDER BY strategy_name ASC, tier ASC, entry_time ASC
+            """
+        ).fetchall()
+        loaded_rows: list[LeverageTradeSim] = []
+        for row in rows:
+            loaded_rows.append(
+                LeverageTradeSim(
+                    sim_id=row["sim_id"],
+                    source=row["source"],
+                    strategy_name=row["strategy_name"],
+                    source_trade_id=row["source_trade_id"],
+                    tier=row["tier"],
+                    entry_time=_parse_dt(row["entry_time"]),
+                    exit_time=_parse_dt(row["exit_time"]) if row["exit_time"] else None,
+                    net_r=Decimal(row["net_r"]),
+                    equity_before=Decimal(row["equity_before"]),
+                    equity_after=Decimal(row["equity_after"]),
+                    pnl_gbp=Decimal(row["pnl_gbp"]),
+                    risk_fraction=Decimal(row["risk_fraction"]),
+                    units=int(row["units"]),
+                    notional_gbp=Decimal(row["notional_gbp"]),
+                    leverage_used=Decimal(row["leverage_used"]),
+                    margin_required=Decimal(row["margin_required"]),
+                    stop_pips=Decimal(row["stop_pips"]),
+                    margin_call=bool(row["margin_call"]),
+                    blown_up=bool(row["blown_up"]),
+                    minutes_to_nearest_news=_optional_decimal(row["minutes_to_nearest_news"]),
+                    in_news_blackout_30m=_optional_bool(row["in_news_blackout_30m"]),
+                    in_news_blackout_15m=_optional_bool(row["in_news_blackout_15m"]),
+                )
+            )
+        return tuple(loaded_rows)

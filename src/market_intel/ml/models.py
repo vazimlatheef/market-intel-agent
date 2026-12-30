@@ -50,6 +50,9 @@ class CandleFeature(FrozenModel):
     stop_pips: Decimal
     decision_id: str | None = None
     trade_id: str | None = None
+    minutes_to_nearest_news: Decimal | None = None
+    in_news_blackout_30m: bool | None = None
+    in_news_blackout_15m: bool | None = None
     paper: Literal[True] = True
 
     @field_validator("candle_open_time", "decision_time")

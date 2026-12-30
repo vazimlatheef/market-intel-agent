@@ -147,6 +147,9 @@ def _open_shadow_trade(
     virtual_equity: Decimal,
     take_profit_r: Decimal,
     quote: Quote,
+    minutes_to_nearest_news: Decimal | None = None,
+    in_news_blackout_30m: bool | None = None,
+    in_news_blackout_15m: bool | None = None,
 ) -> ShadowTrade:
     spread = _spread_pips(bar)
     stop = max(Decimal(stop_pips), Decimal("10"))
@@ -192,6 +195,9 @@ def _open_shadow_trade(
         virtual_equity=virtual_equity,
         risk_fraction=SHADOW_RISK_FRACTION,
         units=sized.units,
+        minutes_to_nearest_news=minutes_to_nearest_news,
+        in_news_blackout_30m=in_news_blackout_30m,
+        in_news_blackout_15m=in_news_blackout_15m,
     )
 
 
@@ -203,6 +209,9 @@ def run_shadow_cycle(
     virtual_equity: Decimal,
     take_profit_r: Decimal = SHADOW_TAKE_PROFIT_R,
     instrument: str = SHADOW_INSTRUMENT,
+    minutes_to_nearest_news: Decimal | None = None,
+    in_news_blackout_30m: bool | None = None,
+    in_news_blackout_15m: bool | None = None,
 ) -> tuple[ShadowTrade, ...]:
     """Reconcile open shadow trades, then evaluate each strategy once."""
 
@@ -261,6 +270,9 @@ def run_shadow_cycle(
             virtual_equity=virtual_equity,
             take_profit_r=take_profit_r,
             quote=quote,
+            minutes_to_nearest_news=minutes_to_nearest_news,
+            in_news_blackout_30m=in_news_blackout_30m,
+            in_news_blackout_15m=in_news_blackout_15m,
         )
         opened.append(store.record_shadow_trade(trade))
     return tuple(opened)

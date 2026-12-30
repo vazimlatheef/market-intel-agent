@@ -22,6 +22,11 @@ historical backfill with conservative labels, and live demo feature logging.
 
 Practice testing clamps OANDA candle windows, allows a practice-only weekly
 loss-cap override, and scores five GBP/USD strategies in shadow mode.
+
+Module 8 adds a practice-only rule-testing lab: optional demo overrides for
+daily loss, trade count, spread, and news blackout, news-window tags on
+research rows, and a virtual multi-tier leverage replay. Default safety
+gates stay unchanged when the new environment variables are unset.
 """
 
 from market_intel.exceptions import LiveTradingDisabledError, MarketIntelError, RiskLimitError
@@ -32,4 +37,4 @@ __all__ = [
     "RiskLimitError",
 ]
 
-__version__ = "0.7.0"
+__version__ = "0.8.0"

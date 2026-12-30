@@ -202,6 +202,8 @@ bypass the overlay or place a live order.
 - [x] **Module 4** — OANDA atomic brackets, clientExtensions, native candles, market-open/spread guards, virtual equity cap, read-only practice probe
 - [x] **Module 5** — Hourly paper autotrade on OANDA practice, journaled gates, closed-trade R-multiples, 50-trade stress sample
 - [x] **Module 6** — SQLite ML research store, walk-forward features, conservative labels, live demo logging
+- [x] **Module 7 / practice testing** — backfill clamp, weekly-cap override, multi-strategy shadow runner
+- [x] **Module 8** — practice-only rule-testing lab, news-window tags, virtual 30:1 leverage replay
 
 ## Quickstart
 
@@ -236,6 +238,7 @@ python -m market_intel.cli autotrade --once
 python -m market_intel.cli autotrade-status
 python -m market_intel.cli ml-status
 python -m market_intel.cli shadow-status
+python -m market_intel.cli leverage-report
 ```
 
 Copy `.env.example` to `.env` only when you later point the OANDA adapter at
@@ -444,6 +447,43 @@ python -m market_intel.cli shadow-status
 python -m market_intel.cli shadow-status --json
 ```
 
+## Module 8: practice rule-testing lab and leverage replay
+
+Tomorrow's full demo day can lift selected **practice-only** gates without
+changing the default safety overlay. Leave every variable unset and the
+strict Module 5 rules still apply: 3% daily halt, 3 trades per UTC day,
+3.0-pip spread cap, ±30-minute news blackout, and calendar fail-closed.
+Live `api-fxtrade.oanda.com` stays rejected.
+
+```bash
+# Demo lab only. Unset these after the experiment.
+# export AUTOTRADE_DAILY_LOSS_LIMIT_FRACTION=disabled
+# export AUTOTRADE_MAX_TRADES_PER_DAY=disabled
+# export MARKET_INTEL_MAX_SPREAD_PIPS=disabled
+# export AUTOTRADE_NEWS_BLACKOUT_MINUTES=disabled
+# export AUTOTRADE_WEEKLY_LOSS_LIMIT_FRACTION=disabled
+```
+
+When the news blackout is disabled, autotrade still fetches the calendar so
+`candle_features` and `shadow_trades` can store `minutes_to_nearest_news`,
+`in_news_blackout_30m`, and `in_news_blackout_15m`. A calendar outage no
+longer fail-closes that practice cycle. When the blackout stays enabled
+(default 30), an unavailable calendar still HOLDs.
+
+`shadow-status` and `leverage-report` break tagged trades into inside vs
+outside ±30m and ±15m so the news window can be judged from results.
+
+`leverage-report` replays closed shadow trades and labeled 180-day backfill
+outcomes on a virtual **£100** account at 1%, 2%, 5%, and 10% risk. Position
+notional is capped at **30:1**. Each tier reports final equity, net £ P/L,
+max drawdown, average leverage, and whether the account survived or blew up.
+Wins and losses are both stored in `research.sqlite`.
+
+```bash
+python -m market_intel.cli leverage-report
+python -m market_intel.cli leverage-report --days 1 --json
+```
+
 ## Tests
 
 ```bash
@@ -461,7 +501,8 @@ bracket payloads, incomplete-candle filtering, Module 5 autotrade gates
 spread, kill switch, live-URL rejection, BST session), Module 6 research
 idempotency, zero-lookahead features, conservative SL-first/timeout labels,
 live demo logging, future-window backfill clamps, the practice weekly-cap
-override, multi-strategy shadow comparison, and the golden eval gate.
+override, multi-strategy shadow comparison, Module 8 practice-lab overrides,
+news-window tags, leverage replay, and the golden eval gate.
 
 ## Paper-mode rules
 
