@@ -28,9 +28,12 @@ from market_intel.adapters.oanda import (
     discover_practice_account_id,
 )
 from market_intel.config import (
+    autotrade_daily_loss_limit_fraction,
     autotrade_enabled,
     autotrade_journal_path,
     autotrade_kill_switch_path,
+    autotrade_max_trades_per_day,
+    autotrade_news_blackout_minutes,
     autotrade_take_profit_r,
     autotrade_virtual_equity,
     autotrade_weekly_loss_limit_fraction,
@@ -40,13 +43,14 @@ from market_intel.config import (
     oanda_account_id,
     oanda_api_token,
     oanda_environment,
+    practice_max_spread_pips,
     research_db_path,
 )
 from market_intel.ml.logging import log_live_candidate
 from market_intel.ml.sqlite import SqliteResearchStore
 from market_intel.shadow.engine import run_shadow_cycle
 from market_intel.exceptions import LiveTradingDisabledError
-from market_intel.intel.calendar import BLACKOUT_WINDOW
+from market_intel.intel.calendar import NEWS_TAG_LOOKAROUND, news_proximity
 from market_intel.intel.calendar_client import ResilientCalendarClient
 from market_intel.intel.calendar_port import CalendarPort, fail_closed_result, CalendarFeedStatus
 from market_intel.intel.forexfactory import ForexFactoryCalendarClient
@@ -88,6 +92,7 @@ MAX_NEW_TRADES_PER_UTC_DAY = 3
 DAILY_LOSS_LIMIT = Decimal("0.03")
 WEEKLY_LOSS_LIMIT = Decimal("0.05")
 _DISABLED_WEEKLY_TOKENS = frozenset({"0", "0.0", "0.00", "disabled", "none", "off", "false"})
+_UNSET = object()
 TARGET_TRADE_COUNT = 50
 PIP_VALUE_LOT = Decimal("1000")
 
@@ -178,6 +183,106 @@ def resolve_weekly_loss_limit(
     value = Decimal(str(raw))
     if value < 0:
         raise ValueError("Weekly loss limit fraction cannot be negative.")
+    if value == 0:
+        return None
+    return value
+
+
+def resolve_daily_loss_limit(
+    override: str | Decimal | None = None,
+    *,
+    base_url: str = PRACTICE_BASE_URL,
+) -> Decimal | None:
+    """Return the practice daily loss fraction, or None when the halt is off."""
+
+    _reject_live_url(base_url)
+    if isinstance(override, Decimal):
+        if override < 0:
+            raise ValueError("Daily loss limit fraction cannot be negative.")
+        return None if override == 0 else override
+    raw = autotrade_daily_loss_limit_fraction(None if override is None else str(override))
+    if raw is None:
+        return None
+    if str(raw).strip().lower() in _DISABLED_WEEKLY_TOKENS:
+        return None
+    value = Decimal(str(raw))
+    if value < 0:
+        raise ValueError("Daily loss limit fraction cannot be negative.")
+    if value == 0:
+        return None
+    return value
+
+
+def resolve_max_trades_per_day(
+    override: str | int | None = None,
+    *,
+    base_url: str = PRACTICE_BASE_URL,
+) -> int | None:
+    """Return the practice daily trade cap, or None when the cap is off."""
+
+    _reject_live_url(base_url)
+    if isinstance(override, int):
+        if override < 0:
+            raise ValueError("Max trades per day cannot be negative.")
+        return None if override == 0 else override
+    raw = autotrade_max_trades_per_day(None if override is None else str(override))
+    if raw is None:
+        return None
+    if str(raw).strip().lower() in _DISABLED_WEEKLY_TOKENS:
+        return None
+    value = int(str(raw))
+    if value < 0:
+        raise ValueError("Max trades per day cannot be negative.")
+    if value == 0:
+        return None
+    return value
+
+
+def resolve_news_blackout_minutes(
+    override: str | int | None = None,
+    *,
+    base_url: str = PRACTICE_BASE_URL,
+) -> int | None:
+    """Return the practice news blackout minutes, or None when blocking is off."""
+
+    _reject_live_url(base_url)
+    if isinstance(override, int):
+        if override < 0:
+            raise ValueError("News blackout minutes cannot be negative.")
+        return None if override == 0 else override
+    raw = autotrade_news_blackout_minutes(None if override is None else str(override))
+    if raw is None:
+        return None
+    if str(raw).strip().lower() in _DISABLED_WEEKLY_TOKENS:
+        return None
+    value = int(str(raw))
+    if value < 0:
+        raise ValueError("News blackout minutes cannot be negative.")
+    if value == 0:
+        return None
+    return value
+
+
+def resolve_practice_spread_cap(
+    override: str | Decimal | None = None,
+    *,
+    base_url: str = PRACTICE_BASE_URL,
+) -> Decimal | None:
+    """Return the practice spread cap in pips, or None when blocking is off."""
+
+    _reject_live_url(base_url)
+    if isinstance(override, Decimal):
+        if override < 0:
+            raise ValueError("Max spread pips cannot be negative.")
+        return None if override == 0 else override
+    raw = practice_max_spread_pips(None if override is None else str(override))
+    if raw is None:
+        return None
+    if str(raw).strip().lower() in _DISABLED_WEEKLY_TOKENS:
+        return None
+    value = Decimal(str(raw))
+    if value < 0:
+        raise ValueError("Max spread pips cannot be negative.")
     if value == 0:
         return None
     return value
@@ -420,7 +525,7 @@ def run_autotrade_cycle(
     kill_switch_path: str | Path | None = None,
     virtual_equity: Decimal | None = None,
     take_profit_r: Decimal | None = None,
-    max_spread_pips: Decimal = DEFAULT_MAX_SPREAD_PIPS,
+    max_spread_pips: Decimal | None | object = _UNSET,
     base_url: str = PRACTICE_BASE_URL,
     out: Callable[[str], None] | None = None,
     emit_json: bool = False,
@@ -573,6 +678,17 @@ def run_autotrade_cycle(
             base_url=base_url,
         )
         weekly_limit = resolve_weekly_loss_limit(base_url=base_url)
+        daily_limit = resolve_daily_loss_limit(base_url=base_url)
+        max_trades = resolve_max_trades_per_day(base_url=base_url)
+        news_minutes = resolve_news_blackout_minutes(base_url=base_url)
+        if max_spread_pips is _UNSET:
+            spread_cap = resolve_practice_spread_cap(base_url=base_url)
+        elif max_spread_pips is None:
+            spread_cap = None
+        else:
+            spread_cap = Decimal(max_spread_pips)
+            if spread_cap <= 0:
+                spread_cap = None
         default_risk = equity_cap * DEFAULT_RISK_FRACTION
         reconciled = reconcile_closed_trades(
             broker=broker,
@@ -599,12 +715,17 @@ def run_autotrade_cycle(
                 cache_path=calendar_cache_path,
             )
         fetched = resolved_calendar.fetch_events(
-            start=when - BLACKOUT_WINDOW,
-            end=when + BLACKOUT_WINDOW,
+            start=when - NEWS_TAG_LOOKAROUND,
+            end=when + NEWS_TAG_LOOKAROUND,
             instrument=AUTOTRADE_INSTRUMENT,
         )
         calendar_available = not fetched.fail_closed
         calendar_reason = fetched.reason
+        news_tags = (
+            news_proximity(fetched.events, AUTOTRADE_INSTRUMENT, when)
+            if calendar_available
+            else news_proximity((), AUTOTRADE_INSTRUMENT, when)
+        )
 
         open_remote = tuple(
             trade
@@ -618,7 +739,7 @@ def run_autotrade_cycle(
         week_pnl = realized_pnl_between(journal.list_closed_trades(), start=week_start, end=week_end)
         day_entries = entries_between(journal_trades, start=day_start, end=day_end)
         week_equity = equity_cap + week_pnl
-        daily_limit_cash = equity_cap * DAILY_LOSS_LIMIT
+        daily_limit_cash = None if daily_limit is None else equity_cap * daily_limit
         weekly_limit_cash = (
             None if weekly_limit is None else equity_cap * weekly_limit
         )
@@ -660,6 +781,9 @@ def run_autotrade_cycle(
                     decision_id=decision_id,
                     trade_id=trade_id,
                     take_profit_r=tp_r,
+                    minutes_to_nearest_news=news_tags.minutes_to_nearest_news,
+                    in_news_blackout_30m=news_tags.in_news_blackout_30m,
+                    in_news_blackout_15m=news_tags.in_news_blackout_15m,
                 )
             except Exception:  # noqa: BLE001 — never let research I/O change the paper decision
                 return
@@ -674,6 +798,9 @@ def run_autotrade_cycle(
                     now=when,
                     virtual_equity=equity_cap,
                     take_profit_r=tp_r,
+                    minutes_to_nearest_news=news_tags.minutes_to_nearest_news,
+                    in_news_blackout_30m=news_tags.in_news_blackout_30m,
+                    in_news_blackout_15m=news_tags.in_news_blackout_15m,
                 )
             except Exception:  # noqa: BLE001 — shadow evaluation must not change the paper decision
                 return
@@ -697,7 +824,7 @@ def run_autotrade_cycle(
             maybe_log_candidate(decision_id=stored.decision_id)
             return _blocked_result(reason=reason, reconciled=reconciled)
 
-        if not calendar_available:
+        if news_minutes is not None and not calendar_available:
             return finish(
                 block(
                     calendar_reason
@@ -721,11 +848,11 @@ def run_autotrade_cycle(
                     "(weekend, holiday, or session close); entry blocked."
                 )
             )
-        if spread > max_spread_pips:
+        if spread_cap is not None and spread > spread_cap:
             return finish(
                 block(
                     f"Max spread guard: live spread {spread} pips exceeds "
-                    f"the {max_spread_pips} pip cap; entry blocked."
+                    f"the {spread_cap} pip cap; entry blocked."
                 )
             )
         if len(open_remote) >= MAX_OPEN_PER_INSTRUMENT:
@@ -736,11 +863,11 @@ def run_autotrade_cycle(
                     f"{MAX_OPEN_PER_INSTRUMENT}."
                 )
             )
-        if day_entries >= MAX_NEW_TRADES_PER_UTC_DAY:
+        if max_trades is not None and day_entries >= max_trades:
             return finish(
                 block(
                     f"Daily trade cap: {day_entries} new trades already opened this UTC day; "
-                    f"cap is {MAX_NEW_TRADES_PER_UTC_DAY}."
+                    f"cap is {max_trades}."
                 )
             )
         if weekly_limit is not None and weekly_limit_cash is not None and week_pnl <= -weekly_limit_cash:
@@ -752,11 +879,11 @@ def run_autotrade_cycle(
                     "New entries stay blocked until Monday."
                 )
             )
-        if day_pnl <= -daily_limit_cash:
+        if daily_limit is not None and daily_limit_cash is not None and day_pnl <= -daily_limit_cash:
             return finish(
                 block(
                     f"Daily loss stop: realized P/L {day_pnl} today "
-                    f"meets or exceeds the {DAILY_LOSS_LIMIT:.0%} halt "
+                    f"meets or exceeds the {daily_limit:.0%} halt "
                     f"({daily_limit_cash} of virtual equity {equity_cap})."
                 )
             )
@@ -777,12 +904,13 @@ def run_autotrade_cycle(
             events=fetched.events,
             pip_value_per_1000_units=pip_value,
             paper_mode=True,
-            calendar_available=True,
+            calendar_available=True if news_minutes is None else calendar_available,
             tradeable=quote.tradeable,
-            spread_pips=spread,
-            max_spread_pips=max_spread_pips,
+            spread_pips=None if spread_cap is None else spread,
+            max_spread_pips=spread_cap if spread_cap is not None else DEFAULT_MAX_SPREAD_PIPS,
             virtual_equity_cap=equity_cap,
             weekly_drawdown_limit=weekly_limit,
+            news_blackout_minutes=news_minutes,
         )
         if not safety.allowed or safety.final_action is Side.HOLD:
             reason = safety.reasons[0] if safety.reasons else proposal.rationale
@@ -1011,6 +1139,7 @@ def collect_autotrade_status(
         week_pnl = realized_pnl_between(closed, start=week_start, end=week_end)
         day_pnl = realized_pnl_between(closed, start=day_start, end=day_end)
         weekly_limit = resolve_weekly_loss_limit(base_url=base_url)
+        daily_limit = resolve_daily_loss_limit(base_url=base_url)
         realized_r = sum((Decimal(trade.r_multiple) for trade in closed if trade.r_multiple is not None), Decimal("0"))
         open_trade: dict[str, Any] | None = None
         token = (api_token if api_token is not None else oanda_api_token()).strip()
@@ -1069,7 +1198,11 @@ def collect_autotrade_status(
                 if weekly_limit is None
                 else week_pnl <= -(equity_cap * weekly_limit)
             ),
-            daily_stop_active=day_pnl <= -(equity_cap * DAILY_LOSS_LIMIT),
+            daily_stop_active=(
+                False
+                if daily_limit is None
+                else day_pnl <= -(equity_cap * daily_limit)
+            ),
             weekly_loss_limit="disabled" if weekly_limit is None else str(weekly_limit),
             journal_path=path,
         )

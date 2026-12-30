@@ -12,6 +12,7 @@
     python -m market_intel.cli ml-backfill --days 180
     python -m market_intel.cli ml-status
     python -m market_intel.cli shadow-status
+    python -m market_intel.cli leverage-report
 
 Runs offline paper scenarios with SQLite journaling, prints expectancy
 metrics, executes the golden eval suite, and can run a mocked LLM intel
@@ -69,6 +70,7 @@ from market_intel.autotrade import run_autotrade_cycle, run_autotrade_status
 from market_intel.ml.backfill import run_ml_backfill
 from market_intel.ml.status import run_ml_status
 from market_intel.shadow.status import run_shadow_status
+from market_intel.leverage.report import run_leverage_report
 from market_intel.probe import run_oanda_probe
 from market_intel.engine import TradeCheckResult
 from market_intel.webhook.handler import handle_tradingview_webhook
@@ -492,7 +494,7 @@ def run_webhook_command(
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="market_intel",
-        description="Paper-only market intelligence CLI (Module 7).",
+        description="Paper-only market intelligence CLI (Module 8).",
     )
     sub = parser.add_subparsers(dest="command")
     demo = sub.add_parser("demo", help="Run the offline paper demo with SQLite journaling.")
@@ -594,6 +596,22 @@ def build_parser() -> argparse.ArgumentParser:
         help="SQLite research path (default: ~/.market-intel/research.sqlite).",
     )
     shadow.add_argument("--json", action="store_true", help="Also print shadow status as JSON.")
+    leverage = sub.add_parser(
+        "leverage-report",
+        help="Replay closed research trades across 1/2/5/10 percent risk with a 30:1 cap.",
+    )
+    leverage.add_argument(
+        "--research",
+        default=None,
+        help="SQLite research path (default: ~/.market-intel/research.sqlite).",
+    )
+    leverage.add_argument(
+        "--days",
+        type=int,
+        default=None,
+        help="Only replay trades from the last N days (default: all history).",
+    )
+    leverage.add_argument("--json", action="store_true", help="Also print the leverage report as JSON.")
     return parser
 
 
@@ -652,6 +670,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "shadow-status":
         return run_shadow_status(
             research_file=research_db_path(args.research),
+            emit_json=bool(args.json),
+            out=print,
+        )
+    if args.command == "leverage-report":
+        return run_leverage_report(
+            research_file=research_db_path(args.research),
+            days=args.days,
             emit_json=bool(args.json),
             out=print,
         )

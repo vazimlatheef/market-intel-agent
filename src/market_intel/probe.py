@@ -26,6 +26,7 @@ from market_intel.config import (
 from market_intel.exceptions import LiveTradingDisabledError
 from market_intel.models import completed_candles, spread_in_pips
 from market_intel.observability.redact import redact_text
+from market_intel.autotrade import resolve_practice_spread_cap
 from market_intel.risk.guardrails import DEFAULT_MAX_SPREAD_PIPS, enforce_safety_overlay
 from market_intel.signals.candles import baseline_candle_signal
 
@@ -66,11 +67,14 @@ def run_oanda_probe(
 
     when = now or datetime.now(timezone.utc)
     cap = virtual_cap if virtual_cap is not None else _parse_optional_decimal(virtual_equity_cap())
-    max_spread = (
-        spread_cap
-        if spread_cap is not None
-        else (_parse_optional_decimal(max_spread_pips()) or DEFAULT_MAX_SPREAD_PIPS)
-    )
+    if spread_cap is not None:
+        max_spread = spread_cap
+    else:
+        resolved_spread = resolve_practice_spread_cap()
+        max_spread = DEFAULT_MAX_SPREAD_PIPS if resolved_spread is None else resolved_spread
+        if resolved_spread is None and max_spread_pips():
+            # Practice-only disable tokens skip the probe spread halt; default stays 3.0.
+            max_spread = None
 
     try:
         resolved_account = (account_id if account_id is not None else oanda_account_id()).strip()
@@ -113,8 +117,8 @@ def run_oanda_probe(
         pip_value_per_1000_units=PROBE_PIP_VALUE,
         paper_mode=True,
         tradeable=quote.tradeable,
-        spread_pips=spread,
-        max_spread_pips=max_spread,
+        spread_pips=None if max_spread is None else spread,
+        max_spread_pips=DEFAULT_MAX_SPREAD_PIPS if max_spread is None else max_spread,
         virtual_equity_cap=cap,
     )
 

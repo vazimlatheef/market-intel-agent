@@ -60,6 +60,9 @@ class ShadowTrade(FrozenModel):
     exit_time: datetime | None = None
     exit_price: Decimal | None = None
     net_r: Decimal | None = None
+    minutes_to_nearest_news: Decimal | None = None
+    in_news_blackout_30m: bool | None = None
+    in_news_blackout_15m: bool | None = None
     paper: Literal[True] = True
 
     @field_validator("candle_open_time", "decision_time", "entry_time", "exit_time")
@@ -87,7 +90,16 @@ class ShadowStrategyStats(FrozenModel):
     average_spread_cost_r: Decimal
 
 
+class ShadowNewsWindowStats(FrozenModel):
+    label: str
+    closed_count: int
+    win_rate: Decimal
+    total_r: Decimal
+    expectancy_r: Decimal
+
+
 class ShadowStatus(FrozenModel):
     research_path: str
     strategies: tuple[ShadowStrategyStats, ...]
+    news_windows: tuple[ShadowNewsWindowStats, ...] = ()
     paper: Literal[True] = True

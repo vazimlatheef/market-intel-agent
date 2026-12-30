@@ -16,14 +16,14 @@ for permission and never lets the model place an order.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from market_intel.exceptions import LiveTradingDisabledError, RiskLimitError
-from market_intel.intel.calendar import pair_in_blackout
+from market_intel.intel.calendar import BLACKOUT_WINDOW, pair_in_blackout
 from market_intel.models import CalendarEvent, Side
 from market_intel.risk.sizing import (
     DEFAULT_RISK_FRACTION,
@@ -137,9 +137,10 @@ def enforce_safety_overlay(
     calendar_unavailable_reason: str = "",
     tradeable: bool = True,
     spread_pips: Decimal | None = None,
-    max_spread_pips: Decimal = DEFAULT_MAX_SPREAD_PIPS,
+    max_spread_pips: Decimal | None = DEFAULT_MAX_SPREAD_PIPS,
     virtual_equity_cap: Decimal | None = None,
     weekly_drawdown_limit: Decimal | None = WEEKLY_DRAWDOWN_LIMIT,
+    news_blackout_minutes: int | None = 30,
 ) -> SafetyDecision:
     """Override any proposal that violates paper, drawdown, calendar, or risk rules."""
 
@@ -171,13 +172,21 @@ def enforce_safety_overlay(
         )
         return _hold(reasons=reasons, overridden=wanted_trade)
 
-    blocking = pair_in_blackout(events, proposal.instrument, now)
-    if blocking is not None:
-        reasons.append(
-            f"HIGH-impact {blocking.kind.value} blackout "
-            f"({blocking.name}) is inside the ±30-minute no-trade window."
+    if news_blackout_minutes is not None and int(news_blackout_minutes) > 0:
+        window = (
+            BLACKOUT_WINDOW
+            if int(news_blackout_minutes) == 30
+            else timedelta(minutes=int(news_blackout_minutes))
         )
-        return _hold(reasons=reasons, overridden=wanted_trade)
+        blocking = pair_in_blackout(events, proposal.instrument, now, window=window)
+        if blocking is not None:
+            minutes = int(news_blackout_minutes)
+            window_label = "±30-minute" if minutes == 30 else f"±{minutes}-minute"
+            reasons.append(
+                f"HIGH-impact {blocking.kind.value} blackout "
+                f"({blocking.name}) is inside the {window_label} no-trade window."
+            )
+            return _hold(reasons=reasons, overridden=wanted_trade)
 
     if wanted_trade and tradeable is not True:
         reasons.append(
@@ -186,7 +195,7 @@ def enforce_safety_overlay(
         )
         return _hold(reasons=reasons, overridden=True)
 
-    if wanted_trade and spread_pips is not None:
+    if wanted_trade and spread_pips is not None and max_spread_pips is not None:
         live_spread = Decimal(spread_pips)
         cap = Decimal(max_spread_pips)
         if cap <= 0:
