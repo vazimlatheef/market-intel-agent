@@ -39,7 +39,10 @@ from market_intel.config import (
     oanda_account_id,
     oanda_api_token,
     oanda_environment,
+    research_db_path,
 )
+from market_intel.ml.logging import log_live_candidate
+from market_intel.ml.sqlite import SqliteResearchStore
 from market_intel.exceptions import LiveTradingDisabledError
 from market_intel.intel.calendar import BLACKOUT_WINDOW
 from market_intel.intel.calendar_client import ResilientCalendarClient
@@ -77,7 +80,7 @@ from market_intel.signals.candles import baseline_candle_signal, in_london_ny_se
 
 AUTOTRADE_INSTRUMENT = "GBP_USD"
 CANDLE_GRANULARITY = "H1"
-CANDLE_COUNT = 36
+CANDLE_COUNT = 60
 MAX_OPEN_PER_INSTRUMENT = 1
 MAX_NEW_TRADES_PER_UTC_DAY = 3
 DAILY_LOSS_LIMIT = Decimal("0.03")
@@ -370,6 +373,7 @@ def run_autotrade_cycle(
     *,
     once: bool = True,
     journal_file: str | None = None,
+    research_file: str | None = None,
     api_token: str | None = None,
     account_id: str | None = None,
     transport: httpx.BaseTransport | None = None,
@@ -396,6 +400,7 @@ def run_autotrade_cycle(
     if when.tzinfo is None:
         when = when.replace(tzinfo=timezone.utc)
     journal_path = autotrade_journal_path(journal_file)
+    research_path = research_db_path(research_file)
     stop_path = autotrade_kill_switch_path(kill_switch_path)
     equity_cap = (
         Decimal(virtual_equity)
@@ -513,7 +518,12 @@ def run_autotrade_cycle(
     journal = SqliteTradeJournal(journal_path)
     calendar_client: Any = None
     broker: OandaPracticeAdapter | None = None
+    research: SqliteResearchStore | None = None
     try:
+        try:
+            research = SqliteResearchStore(research_path)
+        except Exception:  # noqa: BLE001 — research logging must not halt paper trading
+            research = None
         resolved_account = (account_id if account_id is not None else oanda_account_id()).strip()
         if not resolved_account:
             resolved_account = discover_practice_account_id(
@@ -594,8 +604,30 @@ def run_autotrade_cycle(
             "open_tagged": len(open_remote),
         }
 
+        def maybe_log_candidate(
+            *,
+            decision_id: str | None = None,
+            trade_id: str | None = None,
+        ) -> None:
+            if research is None or proposal.action not in {Side.BUY, Side.SELL}:
+                return
+            try:
+                log_live_candidate(
+                    research,
+                    candles=candles,
+                    quote=quote,
+                    side=proposal.action,
+                    stop_pips=proposal.stop_pips,
+                    decision_time=when,
+                    decision_id=decision_id,
+                    trade_id=trade_id,
+                    take_profit_r=tp_r,
+                )
+            except Exception:  # noqa: BLE001 — never let research I/O change the paper decision
+                return
+
         def block(reason: str, *, action: Side = Side.HOLD) -> AutotradeResult:
-            _journal_decision(
+            stored = _journal_decision(
                 journal,
                 now=when,
                 instrument=AUTOTRADE_INSTRUMENT,
@@ -608,6 +640,7 @@ def run_autotrade_cycle(
                 snapshot=snapshot,
                 cycle_key=cycle_key,
             )
+            maybe_log_candidate(decision_id=stored.decision_id)
             return _blocked_result(reason=reason, reconciled=reconciled)
 
         if not calendar_available:
@@ -802,9 +835,10 @@ def run_autotrade_cycle(
             broker_order_id=order.order_id,
             fill_price=order.fill_price,
         )
+        trade_id = str(uuid.uuid4())
         journal.record_trade_entry(
             JournalTrade(
-                trade_id=str(uuid.uuid4()),
+                trade_id=trade_id,
                 run_id=run.run_id,
                 decision_id=decision.decision_id,
                 idempotency_key=idem_key,
@@ -819,6 +853,7 @@ def run_autotrade_cycle(
             )
         )
         journal.complete_run(idempotency_key=idem_key, now=when)
+        maybe_log_candidate(decision_id=decision.decision_id, trade_id=trade_id)
 
         lines = (
             "Market-intel autotrade — PAPER/PRACTICE ONLY",
@@ -882,6 +917,8 @@ def run_autotrade_cycle(
             broker.close()
         if calendar_client is not None:
             calendar_client.close()
+        if research is not None:
+            research.close()
         journal.close()
 
 

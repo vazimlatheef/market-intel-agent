@@ -91,6 +91,35 @@ class Candle(FrozenModel):
         return value
 
 
+class MbaCandle(FrozenModel):
+    """One OANDA candle with mid, bid, and ask OHLC for research labeling."""
+
+    instrument: str
+    granularity: str
+    time: datetime
+    volume: int = Field(ge=0)
+    complete: bool
+    mid_open: Decimal
+    mid_high: Decimal
+    mid_low: Decimal
+    mid_close: Decimal
+    bid_open: Decimal
+    bid_high: Decimal
+    bid_low: Decimal
+    bid_close: Decimal
+    ask_open: Decimal
+    ask_high: Decimal
+    ask_low: Decimal
+    ask_close: Decimal
+
+    @field_validator("time")
+    @classmethod
+    def _aware_timestamp(cls, value: datetime) -> datetime:
+        if value.tzinfo is None:
+            raise ValueError("Candle timestamps must be timezone-aware.")
+        return value
+
+
 class ClientExtensions(FrozenModel):
     """OANDA clientExtensions stamped onto the practice order and trade."""
 

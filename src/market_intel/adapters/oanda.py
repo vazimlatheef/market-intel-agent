@@ -7,7 +7,7 @@ are rejected at construction time.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
@@ -18,6 +18,7 @@ from market_intel.models import (
     AccountSnapshot,
     Candle,
     ClientExtensions,
+    MbaCandle,
     PaperOrderRequest,
     PaperOrderResult,
     PracticeTrade,
@@ -58,6 +59,7 @@ ALLOWED_GRANULARITIES = frozenset(
     }
 )
 ALLOWED_CANDLE_PRICES = frozenset({"M", "B", "A"})
+MBA_CHUNK = timedelta(days=10)
 DEFAULT_TAKE_PROFIT_MULTIPLE = Decimal("2")
 CLIENT_TAG = "market-intel"
 
@@ -311,6 +313,45 @@ class OandaPracticeAdapter:
             )
         return tuple(candles)
 
+    def get_mba_candles(
+        self,
+        instrument: str,
+        granularity: str,
+        *,
+        start: datetime,
+        end: datetime,
+    ) -> tuple[MbaCandle, ...]:
+        """Fetch mid/bid/ask candles for research backfill. Practice host only."""
+
+        if start.tzinfo is None or end.tzinfo is None:
+            raise ValueError("MBA candle bounds must be timezone-aware.")
+        if end <= start:
+            raise ValueError("MBA candle end must be after start.")
+        symbol = normalize_instrument(instrument)
+        grain = granularity.strip().upper()
+        if grain not in ALLOWED_GRANULARITIES:
+            raise ValueError(f"Unsupported candle granularity: {granularity!r}")
+
+        collected: dict[datetime, MbaCandle] = {}
+        cursor = start
+        while cursor < end:
+            chunk_end = min(cursor + MBA_CHUNK, end)
+            payload = self._get(
+                f"/v3/instruments/{symbol}/candles",
+                params={
+                    "granularity": grain,
+                    "price": "MBA",
+                    "from": cursor.isoformat().replace("+00:00", "Z"),
+                    "to": chunk_end.isoformat().replace("+00:00", "Z"),
+                },
+            )
+            for row in payload.get("candles") or []:
+                parsed = _parse_mba_candle(row, instrument=symbol, granularity=grain)
+                if parsed is not None:
+                    collected[parsed.time] = parsed
+            cursor = chunk_end
+        return tuple(collected[stamp] for stamp in sorted(collected))
+
     def place_paper_order(self, request: PaperOrderRequest) -> PaperOrderResult:
         if request.paper is not True:
             raise LiveTradingDisabledError("Orders must be paper/practice only.")
@@ -370,6 +411,49 @@ class OandaPracticeAdapter:
         if not isinstance(payload, dict):
             raise RuntimeError("OANDA practice returned a non-object JSON payload.")
         return payload
+
+
+def _ohlc(row: dict[str, Any], key: str) -> dict[str, Any]:
+    block = row.get(key) or {}
+    if not isinstance(block, dict) or not block:
+        raise RuntimeError(f"OANDA practice candle omitted {key} OHLC.")
+    return block
+
+
+def _parse_mba_candle(
+    row: dict[str, Any],
+    *,
+    instrument: str,
+    granularity: str,
+) -> MbaCandle | None:
+    if not isinstance(row, dict) or not row.get("time"):
+        return None
+    mid = _ohlc(row, "mid")
+    bid = row.get("bid") or mid
+    ask = row.get("ask") or mid
+    if not isinstance(bid, dict):
+        bid = mid
+    if not isinstance(ask, dict):
+        ask = mid
+    return MbaCandle(
+        instrument=instrument,
+        granularity=granularity,
+        time=parse_oanda_time(str(row["time"])),
+        volume=int(row.get("volume") or 0),
+        complete=bool(row.get("complete")),
+        mid_open=Decimal(str(mid["o"])),
+        mid_high=Decimal(str(mid["h"])),
+        mid_low=Decimal(str(mid["l"])),
+        mid_close=Decimal(str(mid["c"])),
+        bid_open=Decimal(str(bid["o"])),
+        bid_high=Decimal(str(bid["h"])),
+        bid_low=Decimal(str(bid["l"])),
+        bid_close=Decimal(str(bid["c"])),
+        ask_open=Decimal(str(ask["o"])),
+        ask_high=Decimal(str(ask["h"])),
+        ask_low=Decimal(str(ask["l"])),
+        ask_close=Decimal(str(ask["c"])),
+    )
 
 
 def _filter_trades(

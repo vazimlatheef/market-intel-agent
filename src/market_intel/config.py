@@ -37,6 +37,8 @@ AUTOTRADE_JOURNAL_PATH_ENV = "MARKET_INTEL_AUTOTRADE_JOURNAL_PATH"
 AUTOTRADE_VIRTUAL_EQUITY_ENV = "AUTOTRADE_VIRTUAL_EQUITY"
 AUTOTRADE_TP_R_ENV = "AUTOTRADE_TAKE_PROFIT_R"
 DEFAULT_AUTOTRADE_JOURNAL_PATH = Path.home() / ".market-intel" / "journal.sqlite"
+DEFAULT_RESEARCH_DB_PATH = Path.home() / ".market-intel" / "research.sqlite"
+RESEARCH_DB_PATH_ENV = "MARKET_INTEL_RESEARCH_DB_PATH"
 DEFAULT_KILL_SWITCH_PATH = Path.home() / ".market-intel" / "STOP"
 DEFAULT_AUTOTRADE_VIRTUAL_EQUITY = "100"
 DEFAULT_TAKE_PROFIT_R = "2"
@@ -152,3 +154,14 @@ def autotrade_take_profit_r(override: str | None = None) -> str:
         return override
     env_value = os.environ.get(AUTOTRADE_TP_R_ENV, "").strip()
     return env_value or DEFAULT_TAKE_PROFIT_R
+
+
+def research_db_path(override: str | Path | None = None) -> str:
+    """Resolve the Module 6 research SQLite path. Default lives outside the repo."""
+
+    if override is not None and str(override):
+        return str(Path(override).expanduser())
+    env_value = os.environ.get(RESEARCH_DB_PATH_ENV, "").strip()
+    if env_value:
+        return str(Path(env_value).expanduser())
+    return str(DEFAULT_RESEARCH_DB_PATH)
