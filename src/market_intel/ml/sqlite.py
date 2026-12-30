@@ -21,6 +21,7 @@ from market_intel.ml.models import (
     TradeOutcome,
 )
 from market_intel.models import Side
+from market_intel.shadow.models import ShadowTrade, ShadowTradeStatus
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS candle_features (
@@ -76,6 +77,36 @@ CREATE TABLE IF NOT EXISTS model_predictions (
     PRIMARY KEY (feature_id, model_version),
     FOREIGN KEY (feature_id) REFERENCES candle_features(feature_id)
 );
+
+CREATE TABLE IF NOT EXISTS shadow_trades (
+    trade_id TEXT PRIMARY KEY,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    strategy_name TEXT NOT NULL,
+    strategy_version TEXT NOT NULL,
+    instrument TEXT NOT NULL,
+    timeframe TEXT NOT NULL,
+    candle_open_time TEXT NOT NULL,
+    decision_time TEXT NOT NULL,
+    side TEXT NOT NULL,
+    status TEXT NOT NULL,
+    entry_time TEXT NOT NULL,
+    entry_price TEXT NOT NULL,
+    entry_bid TEXT NOT NULL,
+    entry_ask TEXT NOT NULL,
+    stop_price TEXT NOT NULL,
+    target_price TEXT NOT NULL,
+    stop_pips TEXT NOT NULL,
+    spread_pips TEXT NOT NULL,
+    spread_cost_r TEXT NOT NULL,
+    virtual_equity TEXT NOT NULL,
+    risk_fraction TEXT NOT NULL,
+    units INTEGER NOT NULL,
+    exit_time TEXT,
+    exit_price TEXT,
+    net_r TEXT,
+    paper INTEGER NOT NULL DEFAULT 1 CHECK (paper = 1),
+    UNIQUE (strategy_name, candle_open_time)
+);
 """
 
 
@@ -90,6 +121,37 @@ def _parse_dt(value: str) -> datetime:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
     return parsed
+
+
+def _shadow_from_row(row: sqlite3.Row) -> ShadowTrade:
+    return ShadowTrade(
+        trade_id=row["trade_id"],
+        idempotency_key=row["idempotency_key"],
+        strategy_name=row["strategy_name"],
+        strategy_version=row["strategy_version"],
+        instrument=row["instrument"],
+        timeframe=row["timeframe"],
+        candle_open_time=_parse_dt(row["candle_open_time"]),
+        decision_time=_parse_dt(row["decision_time"]),
+        side=Side(row["side"]),
+        status=ShadowTradeStatus(row["status"]),
+        entry_time=_parse_dt(row["entry_time"]),
+        entry_price=Decimal(row["entry_price"]),
+        entry_bid=Decimal(row["entry_bid"]),
+        entry_ask=Decimal(row["entry_ask"]),
+        stop_price=Decimal(row["stop_price"]),
+        target_price=Decimal(row["target_price"]),
+        stop_pips=Decimal(row["stop_pips"]),
+        spread_pips=Decimal(row["spread_pips"]),
+        spread_cost_r=Decimal(row["spread_cost_r"]),
+        virtual_equity=Decimal(row["virtual_equity"]),
+        risk_fraction=Decimal(row["risk_fraction"]),
+        units=int(row["units"]),
+        exit_time=_parse_dt(row["exit_time"]) if row["exit_time"] else None,
+        exit_price=Decimal(row["exit_price"]) if row["exit_price"] else None,
+        net_r=Decimal(row["net_r"]) if row["net_r"] not in (None, "") else None,
+        paper=True,
+    )
 
 
 class SqliteResearchStore:
@@ -363,3 +425,124 @@ class SqliteResearchStore:
             net_r=Decimal(row["net_r"]),
             paper=True,
         )
+
+    def record_shadow_trade(self, trade: ShadowTrade) -> ShadowTrade:
+        existing = self.get_shadow_trade_by_key(trade.idempotency_key)
+        if existing is not None:
+            return existing
+        try:
+            self._conn.execute(
+                """
+                INSERT INTO shadow_trades (
+                    trade_id, idempotency_key, strategy_name, strategy_version,
+                    instrument, timeframe, candle_open_time, decision_time, side,
+                    status, entry_time, entry_price, entry_bid, entry_ask,
+                    stop_price, target_price, stop_pips, spread_pips, spread_cost_r,
+                    virtual_equity, risk_fraction, units, exit_time, exit_price,
+                    net_r, paper
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                """,
+                (
+                    trade.trade_id,
+                    trade.idempotency_key,
+                    trade.strategy_name,
+                    trade.strategy_version,
+                    trade.instrument,
+                    trade.timeframe,
+                    _iso(trade.candle_open_time),
+                    _iso(trade.decision_time),
+                    trade.side.value,
+                    trade.status.value,
+                    _iso(trade.entry_time),
+                    str(trade.entry_price),
+                    str(trade.entry_bid),
+                    str(trade.entry_ask),
+                    str(trade.stop_price),
+                    str(trade.target_price),
+                    str(trade.stop_pips),
+                    str(trade.spread_pips),
+                    str(trade.spread_cost_r),
+                    str(trade.virtual_equity),
+                    str(trade.risk_fraction),
+                    trade.units,
+                    None if trade.exit_time is None else _iso(trade.exit_time),
+                    None if trade.exit_price is None else str(trade.exit_price),
+                    None if trade.net_r is None else str(trade.net_r),
+                ),
+            )
+            self._conn.commit()
+        except sqlite3.IntegrityError:
+            loaded = self.get_shadow_trade_by_key(trade.idempotency_key)
+            if loaded is not None:
+                return loaded
+            raise
+        loaded = self.get_shadow_trade(trade.trade_id)
+        assert loaded is not None
+        return loaded
+
+    def get_shadow_trade(self, trade_id: str) -> ShadowTrade | None:
+        row = self._conn.execute(
+            "SELECT * FROM shadow_trades WHERE trade_id = ?",
+            (trade_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        return _shadow_from_row(row)
+
+    def get_shadow_trade_by_key(self, idempotency_key: str) -> ShadowTrade | None:
+        row = self._conn.execute(
+            "SELECT * FROM shadow_trades WHERE idempotency_key = ?",
+            (idempotency_key,),
+        ).fetchone()
+        if row is None:
+            return None
+        return _shadow_from_row(row)
+
+    def list_shadow_trades(self, *, strategy_name: str | None = None) -> tuple[ShadowTrade, ...]:
+        if strategy_name is None:
+            rows = self._conn.execute(
+                "SELECT * FROM shadow_trades ORDER BY candle_open_time ASC, strategy_name ASC"
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM shadow_trades
+                WHERE strategy_name = ?
+                ORDER BY candle_open_time ASC, trade_id ASC
+                """,
+                (strategy_name,),
+            ).fetchall()
+        return tuple(_shadow_from_row(row) for row in rows)
+
+    def list_open_shadow_trades(
+        self,
+        *,
+        strategy_name: str | None = None,
+    ) -> tuple[ShadowTrade, ...]:
+        trades = self.list_shadow_trades(strategy_name=strategy_name)
+        return tuple(trade for trade in trades if trade.status is ShadowTradeStatus.OPEN)
+
+    def close_shadow_trade(self, trade: ShadowTrade) -> ShadowTrade:
+        existing = self.get_shadow_trade(trade.trade_id)
+        if existing is None:
+            raise KeyError(f"Unknown shadow trade {trade.trade_id}")
+        if existing.status is not ShadowTradeStatus.OPEN:
+            return existing
+        self._conn.execute(
+            """
+            UPDATE shadow_trades
+            SET status = ?, exit_time = ?, exit_price = ?, net_r = ?
+            WHERE trade_id = ? AND status = 'OPEN'
+            """,
+            (
+                trade.status.value,
+                None if trade.exit_time is None else _iso(trade.exit_time),
+                None if trade.exit_price is None else str(trade.exit_price),
+                None if trade.net_r is None else str(trade.net_r),
+                trade.trade_id,
+            ),
+        )
+        self._conn.commit()
+        loaded = self.get_shadow_trade(trade.trade_id)
+        assert loaded is not None
+        return loaded

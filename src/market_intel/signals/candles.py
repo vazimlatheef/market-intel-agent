@@ -22,7 +22,7 @@ SLOW_SMA = 21
 ATR_PERIOD = 14
 MIN_COMPLETED = SLOW_SMA
 LONDON_NY_START_HOUR = 8
-LONDON_NY_END_HOUR = 21
+LONDON_NY_END_HOUR = 20
 LONDON_TZ = ZoneInfo("Europe/London")
 DEFAULT_STOP_PIPS = Decimal("25")
 
@@ -55,10 +55,11 @@ def _atr(candles: Sequence[Candle], period: int) -> Decimal:
 
 
 def in_london_ny_session(when: datetime) -> bool:
-    """True on weekdays from 08:00 inclusive to 21:00 exclusive Europe/London.
+    """True on weekdays from 08:00 inclusive to 20:00 exclusive Europe/London.
 
-    The clock is converted with zoneinfo so British Summer Time stays aligned
-    with the London open. Naive timestamps are rejected.
+    The window covers the London morning through the US afternoon. The clock
+    is converted with zoneinfo so British Summer Time stays aligned with the
+    London open. Naive timestamps are rejected.
     """
 
     if when.tzinfo is None:

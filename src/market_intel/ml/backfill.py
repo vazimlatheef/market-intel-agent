@@ -94,7 +94,10 @@ def run_ml_backfill(
     path = research_db_path(research_file)
     window_start = when - timedelta(days=days)
     fetch_start = window_start - timedelta(days=WARMUP_DAYS)
-    fetch_end = when + timedelta(days=LABEL_TAIL_DAYS)
+    # OANDA v20 rejects candle `to` values in the future. LABEL_TAIL_DAYS is
+    # the labeling horizon we *want*, but those bars do not exist yet, so the
+    # fetch stops at `when`. Recent setups stay unlabeled until later bars print.
+    fetch_end = when
     store = SqliteResearchStore(path)
     broker: OandaPracticeAdapter | None = None
     written_features = 0
@@ -119,6 +122,7 @@ def run_ml_backfill(
             BACKFILL_GRANULARITY,
             start=fetch_start,
             end=fetch_end,
+            now=when,
         )
         completed = tuple(row for row in mba if row.complete is True)
         mids = mba_to_mid_candles(completed)

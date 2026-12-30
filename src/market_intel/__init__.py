@@ -19,6 +19,9 @@ journaled gates, closed-trade reconciliation, and expectancy tracking.
 
 Module 6 adds a separate SQLite research store, shared candle features,
 historical backfill with conservative labels, and live demo feature logging.
+
+Practice testing clamps OANDA candle windows, allows a practice-only weekly
+loss-cap override, and scores five GBP/USD strategies in shadow mode.
 """
 
 from market_intel.exceptions import LiveTradingDisabledError, MarketIntelError, RiskLimitError
@@ -29,4 +32,4 @@ __all__ = [
     "RiskLimitError",
 ]
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"

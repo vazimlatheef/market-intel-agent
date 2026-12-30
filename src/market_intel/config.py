@@ -36,12 +36,15 @@ AUTOTRADE_KILL_SWITCH_ENV = "AUTOTRADE_KILL_SWITCH_PATH"
 AUTOTRADE_JOURNAL_PATH_ENV = "MARKET_INTEL_AUTOTRADE_JOURNAL_PATH"
 AUTOTRADE_VIRTUAL_EQUITY_ENV = "AUTOTRADE_VIRTUAL_EQUITY"
 AUTOTRADE_TP_R_ENV = "AUTOTRADE_TAKE_PROFIT_R"
+AUTOTRADE_WEEKLY_LOSS_LIMIT_ENV = "AUTOTRADE_WEEKLY_LOSS_LIMIT_FRACTION"
 DEFAULT_AUTOTRADE_JOURNAL_PATH = Path.home() / ".market-intel" / "journal.sqlite"
 DEFAULT_RESEARCH_DB_PATH = Path.home() / ".market-intel" / "research.sqlite"
 RESEARCH_DB_PATH_ENV = "MARKET_INTEL_RESEARCH_DB_PATH"
 DEFAULT_KILL_SWITCH_PATH = Path.home() / ".market-intel" / "STOP"
 DEFAULT_AUTOTRADE_VIRTUAL_EQUITY = "100"
 DEFAULT_TAKE_PROFIT_R = "2"
+DEFAULT_WEEKLY_LOSS_LIMIT_FRACTION = "0.05"
+_DISABLED_WEEKLY_LIMIT_TOKENS = frozenset({"0", "0.0", "0.00", "disabled", "none", "off", "false"})
 
 
 def journal_path(override: str | Path | None = None) -> str:
@@ -154,6 +157,24 @@ def autotrade_take_profit_r(override: str | None = None) -> str:
         return override
     env_value = os.environ.get(AUTOTRADE_TP_R_ENV, "").strip()
     return env_value or DEFAULT_TAKE_PROFIT_R
+
+
+def autotrade_weekly_loss_limit_fraction(
+    override: str | None = None,
+) -> str | None:
+    """Resolve the practice autotrade weekly loss cap.
+
+    Returns the default `0.05` when unset. `0`, `disabled`, `none`, `off`,
+    and `false` disable the halt. Any other value must be a non-negative
+    decimal fraction. Callers must still refuse live OANDA hosts.
+    """
+
+    raw = (override if override is not None else os.environ.get(AUTOTRADE_WEEKLY_LOSS_LIMIT_ENV, "")).strip()
+    if not raw:
+        return DEFAULT_WEEKLY_LOSS_LIMIT_FRACTION
+    if raw.lower() in _DISABLED_WEEKLY_LIMIT_TOKENS:
+        return None
+    return raw
 
 
 def research_db_path(override: str | Path | None = None) -> str:

@@ -33,6 +33,7 @@ from market_intel.config import (
     autotrade_kill_switch_path,
     autotrade_take_profit_r,
     autotrade_virtual_equity,
+    autotrade_weekly_loss_limit_fraction,
     calendar_cache_path,
     calendar_source,
     calendar_url,
@@ -43,6 +44,7 @@ from market_intel.config import (
 )
 from market_intel.ml.logging import log_live_candidate
 from market_intel.ml.sqlite import SqliteResearchStore
+from market_intel.shadow.engine import run_shadow_cycle
 from market_intel.exceptions import LiveTradingDisabledError
 from market_intel.intel.calendar import BLACKOUT_WINDOW
 from market_intel.intel.calendar_client import ResilientCalendarClient
@@ -85,6 +87,7 @@ MAX_OPEN_PER_INSTRUMENT = 1
 MAX_NEW_TRADES_PER_UTC_DAY = 3
 DAILY_LOSS_LIMIT = Decimal("0.03")
 WEEKLY_LOSS_LIMIT = Decimal("0.05")
+_DISABLED_WEEKLY_TOKENS = frozenset({"0", "0.0", "0.00", "disabled", "none", "off", "false"})
 TARGET_TRADE_COUNT = 50
 PIP_VALUE_LOT = Decimal("1000")
 
@@ -130,6 +133,7 @@ class AutotradeStatus(BaseModel):
     target_trades: int = TARGET_TRADE_COUNT
     weekly_stop_active: bool = False
     daily_stop_active: bool = False
+    weekly_loss_limit: str = "0.05"
     journal_path: str = ""
     paper: bool = True
 
@@ -146,6 +150,37 @@ def iso_week_bounds(when: datetime) -> tuple[datetime, datetime]:
         hour=0, minute=0, second=0, microsecond=0
     )
     return start, start + timedelta(days=7)
+
+
+def resolve_weekly_loss_limit(
+    override: str | Decimal | None = None,
+    *,
+    base_url: str = PRACTICE_BASE_URL,
+) -> Decimal | None:
+    """Return the practice weekly loss fraction, or None when the halt is off.
+
+    Live fxtrade hosts are rejected before any override is applied. Unset
+    values keep the default 5% cap.
+    """
+
+    _reject_live_url(base_url)
+    if isinstance(override, Decimal):
+        if override < 0:
+            raise ValueError("Weekly loss limit fraction cannot be negative.")
+        return None if override == 0 else override
+    raw = autotrade_weekly_loss_limit_fraction(
+        None if override is None else str(override)
+    )
+    if raw is None:
+        return None
+    if str(raw).strip().lower() in _DISABLED_WEEKLY_TOKENS:
+        return None
+    value = Decimal(str(raw))
+    if value < 0:
+        raise ValueError("Weekly loss limit fraction cannot be negative.")
+    if value == 0:
+        return None
+    return value
 
 
 def gbp_pip_value_per_1000(quote: Quote) -> Decimal:
@@ -537,6 +572,7 @@ def run_autotrade_cycle(
             transport=transport,
             base_url=base_url,
         )
+        weekly_limit = resolve_weekly_loss_limit(base_url=base_url)
         default_risk = equity_cap * DEFAULT_RISK_FRACTION
         reconciled = reconcile_closed_trades(
             broker=broker,
@@ -583,7 +619,9 @@ def run_autotrade_cycle(
         day_entries = entries_between(journal_trades, start=day_start, end=day_end)
         week_equity = equity_cap + week_pnl
         daily_limit_cash = equity_cap * DAILY_LOSS_LIMIT
-        weekly_limit_cash = equity_cap * WEEKLY_LOSS_LIMIT
+        weekly_limit_cash = (
+            None if weekly_limit is None else equity_cap * weekly_limit
+        )
 
         proposal = baseline_candle_signal(
             candles,
@@ -626,6 +664,22 @@ def run_autotrade_cycle(
             except Exception:  # noqa: BLE001 — never let research I/O change the paper decision
                 return
 
+        def maybe_run_shadow() -> None:
+            if research is None or broker is None:
+                return
+            try:
+                run_shadow_cycle(
+                    broker=broker,
+                    store=research,
+                    now=when,
+                    virtual_equity=equity_cap,
+                    take_profit_r=tp_r,
+                )
+            except Exception:  # noqa: BLE001 — shadow evaluation must not change the paper decision
+                return
+
+        maybe_run_shadow()
+
         def block(reason: str, *, action: Side = Side.HOLD) -> AutotradeResult:
             stored = _journal_decision(
                 journal,
@@ -657,7 +711,7 @@ def run_autotrade_cycle(
             return finish(
                 block(
                     "Session gate: outside London/NY hours "
-                    "(08:00-21:00 Europe/London, weekdays)."
+                    "(08:00-20:00 Europe/London, weekdays)."
                 )
             )
         if quote.tradeable is not True:
@@ -689,11 +743,11 @@ def run_autotrade_cycle(
                     f"cap is {MAX_NEW_TRADES_PER_UTC_DAY}."
                 )
             )
-        if week_pnl <= -weekly_limit_cash:
+        if weekly_limit is not None and weekly_limit_cash is not None and week_pnl <= -weekly_limit_cash:
             return finish(
                 block(
                     f"Weekly drawdown stop: realized P/L {week_pnl} this ISO week "
-                    f"meets or exceeds the {WEEKLY_LOSS_LIMIT:.0%} halt "
+                    f"meets or exceeds the {weekly_limit:.0%} halt "
                     f"({weekly_limit_cash} of virtual equity {equity_cap}). "
                     "New entries stay blocked until Monday."
                 )
@@ -728,6 +782,7 @@ def run_autotrade_cycle(
             spread_pips=spread,
             max_spread_pips=max_spread_pips,
             virtual_equity_cap=equity_cap,
+            weekly_drawdown_limit=weekly_limit,
         )
         if not safety.allowed or safety.final_action is Side.HOLD:
             reason = safety.reasons[0] if safety.reasons else proposal.rationale
@@ -955,6 +1010,7 @@ def collect_autotrade_status(
         trades = journal.list_trades()
         week_pnl = realized_pnl_between(closed, start=week_start, end=week_end)
         day_pnl = realized_pnl_between(closed, start=day_start, end=day_end)
+        weekly_limit = resolve_weekly_loss_limit(base_url=base_url)
         realized_r = sum((Decimal(trade.r_multiple) for trade in closed if trade.r_multiple is not None), Decimal("0"))
         open_trade: dict[str, Any] | None = None
         token = (api_token if api_token is not None else oanda_api_token()).strip()
@@ -1008,8 +1064,13 @@ def collect_autotrade_status(
             average_r=str(average_r),
             expectancy_r=str(metrics.expectancy_r),
             closed_trades=metrics.total_trades,
-            weekly_stop_active=week_pnl <= -(equity_cap * WEEKLY_LOSS_LIMIT),
+            weekly_stop_active=(
+                False
+                if weekly_limit is None
+                else week_pnl <= -(equity_cap * weekly_limit)
+            ),
             daily_stop_active=day_pnl <= -(equity_cap * DAILY_LOSS_LIMIT),
+            weekly_loss_limit="disabled" if weekly_limit is None else str(weekly_limit),
             journal_path=path,
         )
     finally:
@@ -1034,7 +1095,8 @@ def format_status(status: AutotradeStatus) -> tuple[str, ...]:
         f"Win rate     : {status.win_rate}",
         f"Average R    : {status.average_r}",
         f"Expectancy R : {status.expectancy_r}",
-        f"Weekly stop  : {'ACTIVE' if status.weekly_stop_active else 'clear'}",
+        f"Weekly stop  : {'ACTIVE' if status.weekly_stop_active else 'clear'} "
+        f"(limit {status.weekly_loss_limit})",
         f"Daily stop   : {'ACTIVE' if status.daily_stop_active else 'clear'}",
     )
 

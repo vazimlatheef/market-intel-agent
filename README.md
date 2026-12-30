@@ -16,6 +16,9 @@ expectancy tracking toward a 50-trade sample.
 Module 6 adds a separate SQLite research store, shared candle features,
 historical backfill with conservative +2R/−1R labels, and live demo
 feature logging. The paper strategy and safety gates stay unchanged.
+Practice testing adds a clamped OANDA candle window for `ml-backfill`, a
+practice-only weekly loss-cap override, an 08:00–20:00 Europe/London session,
+and a multi-strategy shadow runner that never places extra OANDA orders.
 
 This repository is a production-style engineering portfolio project.
 It is **not** live trading software and **not** financial advice.
@@ -232,6 +235,7 @@ python -m market_intel.cli oanda-probe
 python -m market_intel.cli autotrade --once
 python -m market_intel.cli autotrade-status
 python -m market_intel.cli ml-status
+python -m market_intel.cli shadow-status
 ```
 
 Copy `.env.example` to `.env` only when you later point the OANDA adapter at
@@ -310,7 +314,10 @@ Each hour, `autotrade --once`:
   sample and the virtual account.
 - **Weekly 5% stop (£5).** After a bad week, stop. Resume on Monday. This
   is the same 5% idea as the overlay, measured on realised journal P/L
-  against virtual equity.
+  against virtual equity. On the **practice** account only,
+  `AUTOTRADE_WEEKLY_LOSS_LIMIT_FRACTION` can raise or temporarily disable
+  this halt (`0`, `disabled`, or `none`) during demo testing. The default
+  stays `0.05`. Live `api-fxtrade.oanda.com` hosts remain rejected.
 - **Daily 3% stop (£3).** A single bad session should not empty the week's
   risk budget.
 - **Market tradeable.** Weekend and holiday quotes can print, but you
@@ -321,9 +328,10 @@ Each hour, `autotrade --once`:
   or USD can gap through a stop, including CPI, BoE, FOMC minutes, NFP, and
   other red-folder events. If the calendar cannot be loaded, the cycle HOLDs
   instead of guessing that the diary is empty.
-- **London/NY window, 08:00–21:00 Europe/London, weekdays.** Liquidity is
-  thinner in the Asia-only hours. The clock is timezone-aware, so British
-  Summer Time does not shift the window by an hour.
+- **London/NY window, 08:00–20:00 Europe/London, weekdays.** The session
+  covers the London morning through the US afternoon. Liquidity is thinner
+  in the Asia-only hours. The clock is timezone-aware, so British Summer
+  Time does not shift the window by an hour.
 - **1% virtual risk, units rounded down.** The stop-out loss stays at or
   under £1. Pip value is converted with the live GBP/USD mid.
 - **Atomic SL/TP.** The practice server holds the bracket the moment the
@@ -348,6 +356,8 @@ export AUTOTRADE_ENABLED=true
 # export AUTOTRADE_KILL_SWITCH_PATH=~/.market-intel/STOP
 # export AUTOTRADE_VIRTUAL_EQUITY=100
 # export AUTOTRADE_TAKE_PROFIT_R=2
+# export AUTOTRADE_WEEKLY_LOSS_LIMIT_FRACTION=0.05
+# Temporary demo-only: export AUTOTRADE_WEEKLY_LOSS_LIMIT_FRACTION=disabled
 ```
 
 Default journal: `~/.market-intel/journal.sqlite` (outside the repo, gitignored).
@@ -365,7 +375,7 @@ pointless overnight runs:
 
 ```cron
 CRON_TZ=Europe/London
-0 8-20 * * 1-5 cd /path/to/market-intel-agent && .venv/bin/python -m market_intel.cli autotrade --once >> "$HOME/.market-intel/autotrade.log" 2>&1
+0 8-19 * * 1-5 cd /path/to/market-intel-agent && .venv/bin/python -m market_intel.cli autotrade --once >> "$HOME/.market-intel/autotrade.log" 2>&1
 ```
 
 `autotrade-status` prints the open trade, today's and this week's trade
@@ -405,6 +415,35 @@ Hourly `autotrade --once` writes the same feature row with `source="demo"`
 whenever the baseline signal is BUY or SELL. Live runs now request 60 H1
 candles so SMA50 is always available.
 
+`ml-backfill` never asks OANDA for candles past `now`. Practice returns
+`400 Bad Request` when `to` is in the future, and the adapter also strips
+microseconds and skips empty/equal windows.
+
+## Practice shadow comparison
+
+OANDA nets GBP/USD positions, so the live demo book stays at one open
+practice trade. To compare candidate rules across the same London + US day
+without stacking orders, `autotrade --once` also runs a **shadow**
+evaluator. Shadow trades are virtual: they use completed MBA candles, 1%
+virtual risk, 2R targets, ATR stops (minimum 10 pips), the real bid/ask
+spread at entry, one open shadow position per strategy, and conservative
+SL-first / 48-hour timeout reconciliation.
+
+Strategies:
+
+- `h1_trend_pullback` — existing H1 SMA8/21 baseline
+- `h1_trend_pullback_confirmed` — baseline plus a confirming close
+- `h4_confirmed_sma50` — H4 pullback, confirming candle, SMA50 filter
+- `h4_donchian_20` — H4 20-bar Donchian breakout
+- `h1_london_range_breakout` — H1 break of the 08:00–10:00 Europe/London range
+
+Shadow rows live in `research.sqlite` beside the Module 6 tables.
+
+```bash
+python -m market_intel.cli shadow-status
+python -m market_intel.cli shadow-status --json
+```
+
 ## Tests
 
 ```bash
@@ -421,7 +460,8 @@ bracket payloads, incomplete-candle filtering, Module 5 autotrade gates
 (idempotent rerun, max-open, daily/weekly stops, calendar fail-closed,
 spread, kill switch, live-URL rejection, BST session), Module 6 research
 idempotency, zero-lookahead features, conservative SL-first/timeout labels,
-live demo logging, and the golden eval gate.
+live demo logging, future-window backfill clamps, the practice weekly-cap
+override, multi-strategy shadow comparison, and the golden eval gate.
 
 ## Paper-mode rules
 
