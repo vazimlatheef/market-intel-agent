@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -19,10 +20,17 @@ from market_intel.autotrade import resolve_weekly_loss_limit, run_autotrade_cycl
 from market_intel.cli import main
 from market_intel.exceptions import LiveTradingDisabledError
 from market_intel.intel.calendar_port import StaticCalendar
+from market_intel.journal.models import JournalTrade, TradeStatus
+from market_intel.journal.sqlite import SqliteTradeJournal
 from market_intel.ml.backfill import run_ml_backfill
 from market_intel.ml.sqlite import SqliteResearchStore
 from market_intel.models import Candle, MbaCandle, Side
-from market_intel.offline import DEMO_ACCOUNT_ID, DEMO_NOW, DEMO_TOKEN
+from market_intel.offline import (
+    DEMO_ACCOUNT_ID,
+    DEMO_NOW,
+    DEMO_TOKEN,
+    oanda_practice_mock_transport,
+)
 from market_intel.shadow.engine import reconcile_shadow_trade, run_shadow_cycle, shadow_idempotency_key
 from market_intel.shadow.models import ShadowTrade, ShadowTradeStatus
 from market_intel.shadow.status import run_shadow_status
@@ -34,12 +42,214 @@ from market_intel.shadow.strategies import (
     h4_donchian_20,
     mba_to_mid_candles,
 )
-from tests.test_module5 import _run, _seed_closed, pullback_h1_candles
-from tests.test_module6 import mba_from_mid, mba_payload, mid_candles
 
 NOW = DEMO_NOW
 LONDON = ZoneInfo("Europe/London")
 PIP = Decimal("0.0001")
+BID = "1.27000"
+ASK = "1.27020"
+
+
+def mid_candles(*, count: int = 70, origin: datetime | None = None) -> tuple[Candle, ...]:
+    start = origin or (NOW - timedelta(hours=80))
+    rows: list[Candle] = []
+    for index in range(count):
+        close_px = Decimal("1.26000") + (Decimal(index) * Decimal("0.00040"))
+        open_px = close_px - Decimal("0.00020")
+        high_px = close_px + Decimal("0.00015")
+        low_px = open_px - Decimal("0.00010")
+        rows.append(
+            Candle(
+                instrument="GBP_USD",
+                granularity="H1",
+                time=start + timedelta(hours=index),
+                open=open_px,
+                high=high_px,
+                low=low_px,
+                close=close_px,
+                volume=1000 + index,
+                complete=True,
+            )
+        )
+    last = rows[-1]
+    rows[-1] = last.model_copy(update={"low": Decimal("1.26600")})
+    return tuple(rows)
+
+
+def mba_from_mid(
+    candle: Candle,
+    *,
+    spread: Decimal = Decimal("0.00020"),
+    bid_low: Decimal | None = None,
+    bid_high: Decimal | None = None,
+    ask_low: Decimal | None = None,
+    ask_high: Decimal | None = None,
+) -> MbaCandle:
+    half = spread / Decimal("2")
+    return MbaCandle(
+        instrument=candle.instrument,
+        granularity=candle.granularity,
+        time=candle.time,
+        volume=candle.volume,
+        complete=candle.complete,
+        mid_open=candle.open,
+        mid_high=candle.high,
+        mid_low=candle.low,
+        mid_close=candle.close,
+        bid_open=candle.open - half,
+        bid_high=(bid_high if bid_high is not None else candle.high - half),
+        bid_low=(bid_low if bid_low is not None else candle.low - half),
+        bid_close=candle.close - half,
+        ask_open=candle.open + half,
+        ask_high=(ask_high if ask_high is not None else candle.high + half),
+        ask_low=(ask_low if ask_low is not None else candle.low + half),
+        ask_close=candle.close + half,
+    )
+
+
+def mba_payload(rows: tuple[MbaCandle, ...]) -> list[dict]:
+    payload = []
+    for row in rows:
+        payload.append(
+            {
+                "complete": row.complete,
+                "volume": row.volume,
+                "time": row.time.isoformat().replace("+00:00", "Z"),
+                "mid": {
+                    "o": f"{row.mid_open:.5f}",
+                    "h": f"{row.mid_high:.5f}",
+                    "l": f"{row.mid_low:.5f}",
+                    "c": f"{row.mid_close:.5f}",
+                },
+                "bid": {
+                    "o": f"{row.bid_open:.5f}",
+                    "h": f"{row.bid_high:.5f}",
+                    "l": f"{row.bid_low:.5f}",
+                    "c": f"{row.bid_close:.5f}",
+                },
+                "ask": {
+                    "o": f"{row.ask_open:.5f}",
+                    "h": f"{row.ask_high:.5f}",
+                    "l": f"{row.ask_low:.5f}",
+                    "c": f"{row.ask_close:.5f}",
+                },
+            }
+        )
+    return payload
+
+
+def pullback_h1_candles(*, now: datetime = NOW, count: int = 60) -> list[dict]:
+    origin = now - timedelta(hours=count + 1)
+    rows: list[dict] = []
+    for index in range(count):
+        close_px = Decimal("1.26000") + (Decimal(index) * Decimal("0.00040"))
+        open_px = close_px - Decimal("0.00020")
+        high_px = close_px + Decimal("0.00015")
+        low_px = open_px - Decimal("0.00010")
+        stamp = origin + timedelta(hours=index)
+        rows.append(
+            {
+                "complete": True,
+                "volume": 1000 + index,
+                "time": stamp.isoformat().replace("+00:00", "Z"),
+                "mid": {
+                    "o": f"{open_px:.5f}",
+                    "h": f"{high_px:.5f}",
+                    "l": f"{low_px:.5f}",
+                    "c": f"{close_px:.5f}",
+                },
+            }
+        )
+    last = rows[-1]
+    last["mid"]["l"] = "1.26600"
+    last_close = Decimal(last["mid"]["c"])
+    rows.append(
+        {
+            "complete": False,
+            "volume": 12,
+            "time": (origin + timedelta(hours=count)).isoformat().replace("+00:00", "Z"),
+            "mid": {
+                "o": f"{last_close:.5f}",
+                "h": f"{last_close + Decimal('0.01000'):.5f}",
+                "l": f"{last_close - Decimal('0.01000'):.5f}",
+                "c": f"{last_close + Decimal('0.00900'):.5f}",
+            },
+        }
+    )
+    return rows
+
+
+def _run(tmp_path: Path, **kwargs):
+    captured = kwargs.pop("captured_orders", [])
+    transport = kwargs.pop("transport", None)
+    transport_kwargs = kwargs.pop("transport_kwargs", {})
+    if transport is None:
+        payload = {
+            "equity": Decimal("100000.00"),
+            "bid": BID,
+            "ask": ASK,
+            "candles": pullback_h1_candles(),
+            "captured_orders": captured,
+        }
+        payload.update(transport_kwargs)
+        transport = oanda_practice_mock_transport(**payload)
+    defaults = dict(
+        once=True,
+        journal_file=str(tmp_path / "journal.sqlite"),
+        research_file=str(tmp_path / "research.sqlite"),
+        api_token=DEMO_TOKEN,
+        account_id=DEMO_ACCOUNT_ID,
+        transport=transport,
+        calendar=StaticCalendar(()),
+        now=NOW,
+        enabled=True,
+        kill_switch_path=tmp_path / "STOP",
+        virtual_equity=Decimal("100"),
+        take_profit_r=Decimal("2"),
+        out=lambda _line: None,
+    )
+    defaults.update(kwargs)
+    result = run_autotrade_cycle(**defaults)
+    return result, captured
+
+
+def _seed_closed(
+    journal_file: str,
+    *,
+    pnl: Decimal,
+    risk: Decimal = Decimal("1.00"),
+    exit_at: datetime = NOW,
+    entry_at: datetime | None = None,
+    key: str | None = None,
+) -> None:
+    journal = SqliteTradeJournal(journal_file)
+    trade_key = key or f"seed-{uuid.uuid4()}"
+    try:
+        journal.record_trade_entry(
+            JournalTrade(
+                trade_id=str(uuid.uuid4()),
+                run_id="seed",
+                decision_id=None,
+                idempotency_key=trade_key,
+                instrument="GBP_USD",
+                side=Side.BUY,
+                units=500,
+                entry_price=Decimal("1.27020"),
+                entry_at=entry_at or (exit_at - timedelta(hours=2)),
+                stop_pips=Decimal("25"),
+                risk_amount=risk,
+                status=TradeStatus.OPEN,
+            )
+        )
+        journal.close_trade(
+            idempotency_key=trade_key,
+            exit_price=Decimal("1.26800"),
+            exit_at=exit_at,
+            pnl=pnl,
+            r_multiple=pnl / risk,
+        )
+    finally:
+        journal.close()
 
 
 def _mba_bar(
