@@ -64,6 +64,47 @@ DEFAULT_TAKE_PROFIT_MULTIPLE = Decimal("2")
 CLIENT_TAG = "market-intel"
 
 
+def format_oanda_rfc3339(when: datetime) -> str:
+    """Format a UTC timestamp OANDA v20 accepts on candle `from`/`to`.
+
+    Practice rejects fractional seconds on some candle windows and rejects
+    any `to` that is still in the future. Seconds precision is enough for
+    H1/H4 research fetches.
+    """
+
+    if when.tzinfo is None:
+        raise ValueError("OANDA candle bounds must be timezone-aware.")
+    utc = when.astimezone(timezone.utc).replace(microsecond=0)
+    return utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def clamp_mba_window(
+    start: datetime,
+    end: datetime,
+    *,
+    now: datetime | None = None,
+) -> tuple[datetime, datetime] | None:
+    """Return a fetchable [start, end) window, or None when nothing is available.
+
+    `end` is never allowed past `now`. Equal or inverted windows after the
+    clamp produce no request, which avoids OANDA 400s on empty ranges.
+    """
+
+    if start.tzinfo is None or end.tzinfo is None:
+        raise ValueError("MBA candle bounds must be timezone-aware.")
+    when = now or datetime.now(timezone.utc)
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    start_utc = start.astimezone(timezone.utc)
+    end_utc = end.astimezone(timezone.utc)
+    cap = when.astimezone(timezone.utc)
+    if end_utc > cap:
+        end_utc = cap
+    if start_utc >= end_utc:
+        return None
+    return start_utc, end_utc
+
+
 def _reject_live_url(url: str) -> None:
     lowered = url.lower()
     if any(marker in lowered for marker in LIVE_HOST_MARKERS):
@@ -320,13 +361,14 @@ class OandaPracticeAdapter:
         *,
         start: datetime,
         end: datetime,
+        now: datetime | None = None,
     ) -> tuple[MbaCandle, ...]:
         """Fetch mid/bid/ask candles for research backfill. Practice host only."""
 
-        if start.tzinfo is None or end.tzinfo is None:
-            raise ValueError("MBA candle bounds must be timezone-aware.")
-        if end <= start:
-            raise ValueError("MBA candle end must be after start.")
+        window = clamp_mba_window(start, end, now=now)
+        if window is None:
+            return ()
+        start, end = window
         symbol = normalize_instrument(instrument)
         grain = granularity.strip().upper()
         if grain not in ALLOWED_GRANULARITIES:
@@ -336,13 +378,17 @@ class OandaPracticeAdapter:
         cursor = start
         while cursor < end:
             chunk_end = min(cursor + MBA_CHUNK, end)
+            from_stamp = format_oanda_rfc3339(cursor)
+            to_stamp = format_oanda_rfc3339(chunk_end)
+            if from_stamp >= to_stamp:
+                break
             payload = self._get(
                 f"/v3/instruments/{symbol}/candles",
                 params={
                     "granularity": grain,
                     "price": "MBA",
-                    "from": cursor.isoformat().replace("+00:00", "Z"),
-                    "to": chunk_end.isoformat().replace("+00:00", "Z"),
+                    "from": from_stamp,
+                    "to": to_stamp,
                 },
             )
             for row in payload.get("candles") or []:

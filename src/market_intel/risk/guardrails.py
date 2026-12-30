@@ -139,6 +139,7 @@ def enforce_safety_overlay(
     spread_pips: Decimal | None = None,
     max_spread_pips: Decimal = DEFAULT_MAX_SPREAD_PIPS,
     virtual_equity_cap: Decimal | None = None,
+    weekly_drawdown_limit: Decimal | None = WEEKLY_DRAWDOWN_LIMIT,
 ) -> SafetyDecision:
     """Override any proposal that violates paper, drawdown, calendar, or risk rules."""
 
@@ -158,11 +159,15 @@ def enforce_safety_overlay(
         )
         return _hold(reasons=reasons, overridden=wanted_trade)
 
-    if weekly_circuit_breaker_tripped(week_start_equity, equity):
+    if weekly_drawdown_limit is not None and weekly_circuit_breaker_tripped(
+        week_start_equity,
+        equity,
+        limit=Decimal(weekly_drawdown_limit),
+    ):
         dd = weekly_drawdown_fraction(week_start_equity, equity)
         reasons.append(
             f"Weekly drawdown circuit breaker: {dd:.2%} loss meets or exceeds "
-            f"the {WEEKLY_DRAWDOWN_LIMIT:.0%} halt."
+            f"the {Decimal(weekly_drawdown_limit):.0%} halt."
         )
         return _hold(reasons=reasons, overridden=wanted_trade)
 

@@ -214,7 +214,9 @@ def test_pullback_fixture_emits_buy_and_ignores_forming_bar() -> None:
 def test_session_is_timezone_aware_for_bst() -> None:
     assert in_london_ny_session(datetime(2026, 7, 15, 7, 0, tzinfo=timezone.utc)) is True
     assert in_london_ny_session(datetime(2026, 7, 15, 6, 59, tzinfo=timezone.utc)) is False
-    assert in_london_ny_session(datetime(2026, 7, 15, 19, 59, tzinfo=timezone.utc)) is True
+    assert in_london_ny_session(datetime(2026, 7, 15, 18, 59, tzinfo=timezone.utc)) is True
+    assert in_london_ny_session(datetime(2026, 7, 15, 19, 0, tzinfo=timezone.utc)) is False
+    assert in_london_ny_session(datetime(2026, 7, 15, 19, 59, tzinfo=timezone.utc)) is False
     assert in_london_ny_session(datetime(2026, 7, 15, 20, 0, tzinfo=timezone.utc)) is False
     # Naive UTC hour 7 would have blocked; London is already 08:00 BST.
     winter = datetime(2026, 3, 12, 8, 0, tzinfo=timezone.utc)

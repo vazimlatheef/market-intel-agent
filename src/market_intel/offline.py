@@ -138,12 +138,40 @@ def oanda_practice_mock_transport(
             )
         if path.startswith("/v3/instruments/") and path.endswith("/candles") and request.method == "GET":
             instrument = path.split("/")[3]
+            price = (request.url.params.get("price") or "M").upper()
+            rows = candle_rows
+            if price == "MBA":
+                half = (Decimal(ask) - Decimal(bid)) / Decimal("2")
+                mba_rows = []
+                for row in candle_rows:
+                    mid = row.get("mid") or {}
+                    if row.get("bid") and row.get("ask"):
+                        mba_rows.append(row)
+                        continue
+                    mba_rows.append(
+                        {
+                            **row,
+                            "bid": {
+                                "o": f"{Decimal(mid['o']) - half:.5f}",
+                                "h": f"{Decimal(mid['h']) - half:.5f}",
+                                "l": f"{Decimal(mid['l']) - half:.5f}",
+                                "c": f"{Decimal(mid['c']) - half:.5f}",
+                            },
+                            "ask": {
+                                "o": f"{Decimal(mid['o']) + half:.5f}",
+                                "h": f"{Decimal(mid['h']) + half:.5f}",
+                                "l": f"{Decimal(mid['l']) + half:.5f}",
+                                "c": f"{Decimal(mid['c']) + half:.5f}",
+                            },
+                        }
+                    )
+                rows = mba_rows
             return httpx.Response(
                 200,
                 json={
                     "instrument": instrument,
                     "granularity": request.url.params.get("granularity", "H1"),
-                    "candles": candle_rows,
+                    "candles": rows,
                 },
             )
         if path == f"/v3/accounts/{account_id}/openTrades" and request.method == "GET":

@@ -11,6 +11,7 @@
     python -m market_intel.cli autotrade-status
     python -m market_intel.cli ml-backfill --days 180
     python -m market_intel.cli ml-status
+    python -m market_intel.cli shadow-status
 
 Runs offline paper scenarios with SQLite journaling, prints expectancy
 metrics, executes the golden eval suite, and can run a mocked LLM intel
@@ -67,6 +68,7 @@ from market_intel.offline_llm import (
 from market_intel.autotrade import run_autotrade_cycle, run_autotrade_status
 from market_intel.ml.backfill import run_ml_backfill
 from market_intel.ml.status import run_ml_status
+from market_intel.shadow.status import run_shadow_status
 from market_intel.probe import run_oanda_probe
 from market_intel.engine import TradeCheckResult
 from market_intel.webhook.handler import handle_tradingview_webhook
@@ -490,7 +492,7 @@ def run_webhook_command(
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="market_intel",
-        description="Paper-only market intelligence CLI (Module 6).",
+        description="Paper-only market intelligence CLI (Module 7).",
     )
     sub = parser.add_subparsers(dest="command")
     demo = sub.add_parser("demo", help="Run the offline paper demo with SQLite journaling.")
@@ -582,6 +584,16 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="SQLite research path (default: ~/.market-intel/research.sqlite).",
     )
+    shadow = sub.add_parser(
+        "shadow-status",
+        help="Compare virtual multi-strategy shadow results from research.sqlite.",
+    )
+    shadow.add_argument(
+        "--research",
+        default=None,
+        help="SQLite research path (default: ~/.market-intel/research.sqlite).",
+    )
+    shadow.add_argument("--json", action="store_true", help="Also print shadow status as JSON.")
     return parser
 
 
@@ -635,6 +647,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "ml-status":
         return run_ml_status(
             research_file=research_db_path(args.research),
+            out=print,
+        )
+    if args.command == "shadow-status":
+        return run_shadow_status(
+            research_file=research_db_path(args.research),
+            emit_json=bool(args.json),
             out=print,
         )
     parser.print_help()
