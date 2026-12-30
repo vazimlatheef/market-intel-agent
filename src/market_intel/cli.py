@@ -9,6 +9,8 @@
     python -m market_intel.cli oanda-probe
     python -m market_intel.cli autotrade --once
     python -m market_intel.cli autotrade-status
+    python -m market_intel.cli ml-backfill --days 180
+    python -m market_intel.cli ml-status
 
 Runs offline paper scenarios with SQLite journaling, prints expectancy
 metrics, executes the golden eval suite, and can run a mocked LLM intel
@@ -27,7 +29,12 @@ from decimal import Decimal
 from pathlib import Path
 
 from market_intel.adapters.oanda import OandaPracticeAdapter
-from market_intel.config import autotrade_journal_path, journal_path, webhook_secret
+from market_intel.config import (
+    autotrade_journal_path,
+    journal_path,
+    research_db_path,
+    webhook_secret,
+)
 from market_intel.eval_runner import format_report, run_evals
 from market_intel.intel.agent import ReadOnlyToolbox
 from market_intel.intel.calendar_client import ResilientCalendarClient
@@ -58,6 +65,8 @@ from market_intel.offline_llm import (
     llm_mock_transport,
 )
 from market_intel.autotrade import run_autotrade_cycle, run_autotrade_status
+from market_intel.ml.backfill import run_ml_backfill
+from market_intel.ml.status import run_ml_status
 from market_intel.probe import run_oanda_probe
 from market_intel.engine import TradeCheckResult
 from market_intel.webhook.handler import handle_tradingview_webhook
@@ -481,7 +490,7 @@ def run_webhook_command(
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="market_intel",
-        description="Paper-only market intelligence CLI (Module 5).",
+        description="Paper-only market intelligence CLI (Module 6).",
     )
     sub = parser.add_subparsers(dest="command")
     demo = sub.add_parser("demo", help="Run the offline paper demo with SQLite journaling.")
@@ -528,6 +537,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="SQLite journal path (default: ~/.market-intel/journal.sqlite).",
     )
+    autotrade.add_argument(
+        "--research",
+        default=None,
+        help="SQLite research path (default: ~/.market-intel/research.sqlite).",
+    )
     autotrade.add_argument("--json", action="store_true", help="Also print the cycle result as JSON.")
     autotrade.add_argument(
         "--take-profit-r",
@@ -544,6 +558,30 @@ def build_parser() -> argparse.ArgumentParser:
         help="SQLite journal path (default: ~/.market-intel/journal.sqlite).",
     )
     status.add_argument("--json", action="store_true", help="Also print status as JSON.")
+    backfill = sub.add_parser(
+        "ml-backfill",
+        help="Backfill GBP/USD H1 candidate features and conservative outcome labels.",
+    )
+    backfill.add_argument(
+        "--days",
+        type=int,
+        default=180,
+        help="Lookback window in days (default: 180).",
+    )
+    backfill.add_argument(
+        "--research",
+        default=None,
+        help="SQLite research path (default: ~/.market-intel/research.sqlite).",
+    )
+    ml_status = sub.add_parser(
+        "ml-status",
+        help="Print research feature counts, labeled outcomes, and win rate.",
+    )
+    ml_status.add_argument(
+        "--research",
+        default=None,
+        help="SQLite research path (default: ~/.market-intel/research.sqlite).",
+    )
     return parser
 
 
@@ -576,6 +614,7 @@ def main(argv: list[str] | None = None) -> int:
         result = run_autotrade_cycle(
             once=True,
             journal_file=autotrade_journal_path(args.journal),
+            research_file=research_db_path(args.research),
             take_profit_r=None if args.take_profit_r is None else Decimal(args.take_profit_r),
             emit_json=bool(args.json),
             out=print,
@@ -585,6 +624,17 @@ def main(argv: list[str] | None = None) -> int:
         return run_autotrade_status(
             journal_file=autotrade_journal_path(args.journal),
             emit_json=bool(args.json),
+            out=print,
+        )
+    if args.command == "ml-backfill":
+        return run_ml_backfill(
+            days=int(args.days),
+            research_file=research_db_path(args.research),
+            out=print,
+        )
+    if args.command == "ml-status":
+        return run_ml_status(
+            research_file=research_db_path(args.research),
             out=print,
         )
     parser.print_help()

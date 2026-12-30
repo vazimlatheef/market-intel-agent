@@ -23,7 +23,7 @@ from market_intel.offline import DEMO_ACCOUNT_ID, DEMO_TOKEN, oanda_practice_moc
 NOW = datetime(2026, 3, 12, 12, 0, tzinfo=timezone.utc)
 
 
-def _pullback_h1_candles(*, now: datetime = NOW, count: int = 24) -> list[dict]:
+def _pullback_h1_candles(*, now: datetime = NOW, count: int = 60) -> list[dict]:
     """Local candle helper so CI pytest does not import the tests package."""
 
     origin = now - timedelta(hours=count + 1)

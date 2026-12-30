@@ -13,6 +13,9 @@ virtual learning-equity cap, and a read-only practice probe.
 Module 5 adds an hourly paper autotrade cycle on the OANDA **practice**
 account, with journaled decisions, closed-trade reconciliation, and
 expectancy tracking toward a 50-trade sample.
+Module 6 adds a separate SQLite research store, shared candle features,
+historical backfill with conservative +2R/−1R labels, and live demo
+feature logging. The paper strategy and safety gates stay unchanged.
 
 This repository is a production-style engineering portfolio project.
 It is **not** live trading software and **not** financial advice.
@@ -72,6 +75,7 @@ Hexagonal layout under `src/market_intel/`:
 | `observability/` | Trace spans, cost estimates, secret/PII redaction |
 | `webhook/` | Authenticated paper-only TradingView intake |
 | `journal/` | SQLite adapter, idempotent paper runs, expectancy metrics |
+| `ml/` | Research store port, shared features, conservative labeler, backfill |
 | `engine.py` | Wires adapter → calendar → agent → overlay |
 | `eval_runner.py` | Scores golden cases on decision **and** safety path |
 | `signals/` | Completed-candle baseline signal (never uses a forming bar) |
@@ -194,6 +198,7 @@ bypass the overlay or place a live order.
 - [x] **Module 3** — LLM tool calling, versioned prompts, model routing/fallback, token/cost caps, tracing/redaction, TradingView paper webhook, prompt-injection evals
 - [x] **Module 4** — OANDA atomic brackets, clientExtensions, native candles, market-open/spread guards, virtual equity cap, read-only practice probe
 - [x] **Module 5** — Hourly paper autotrade on OANDA practice, journaled gates, closed-trade R-multiples, 50-trade stress sample
+- [x] **Module 6** — SQLite ML research store, walk-forward features, conservative labels, live demo logging
 
 ## Quickstart
 
@@ -226,6 +231,7 @@ python -m market_intel.cli eval
 python -m market_intel.cli oanda-probe
 python -m market_intel.cli autotrade --once
 python -m market_intel.cli autotrade-status
+python -m market_intel.cli ml-status
 ```
 
 Copy `.env.example` to `.env` only when you later point the OANDA adapter at
@@ -366,6 +372,39 @@ CRON_TZ=Europe/London
 counts, realised R, win rate, average R, expectancy, progress toward 50
 closed trades, and whether the weekly stop is active.
 
+## Module 6: SQLite ML research pipeline (step 1)
+
+This step only **records** candidate setups. It does not train a model and
+it does not change entries, sizing, or `enforce_safety_overlay`.
+
+A second SQLite file keeps research off the trade journal:
+
+- Default: `~/.market-intel/research.sqlite`
+- Override: `MARKET_INTEL_RESEARCH_DB_PATH`
+
+Three tables:
+
+- `candle_features` — one immutable row per BUY/SELL candidate, including
+  setups skipped because a trade was already open or a gate blocked entry
+- `trade_outcomes` — TP / SL / TIMEOUT labels, keyed by `feature_id` +
+  `label_version`, so a future result cannot leak into the input features
+- `model_predictions` — reserved for later shadow-mode scores
+
+`ml-backfill` reads practice MBA H1 candles, extracts features from
+completed bars only, and labels each setup independently: BUY fills at the
+next ask open and exits on the bid; SELL fills at the next bid open and
+exits on the ask; if stop and target print in the same candle, the stop
+wins; anything still open after 48 hours is TIMEOUT with mark-to-market R.
+
+```bash
+python -m market_intel.cli ml-backfill --days 180
+python -m market_intel.cli ml-status
+```
+
+Hourly `autotrade --once` writes the same feature row with `source="demo"`
+whenever the baseline signal is BUY or SELL. Live runs now request 60 H1
+candles so SMA50 is always available.
+
 ## Tests
 
 ```bash
@@ -380,7 +419,9 @@ inside the tool loop, secret redaction, TradingView auth rejection,
 `tradeable=false` and wide-spread blocks, virtual-equity sizing, atomic
 bracket payloads, incomplete-candle filtering, Module 5 autotrade gates
 (idempotent rerun, max-open, daily/weekly stops, calendar fail-closed,
-spread, kill switch, live-URL rejection, BST session), and the golden eval gate.
+spread, kill switch, live-URL rejection, BST session), Module 6 research
+idempotency, zero-lookahead features, conservative SL-first/timeout labels,
+live demo logging, and the golden eval gate.
 
 ## Paper-mode rules
 

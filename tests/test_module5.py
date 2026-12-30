@@ -32,7 +32,7 @@ BID = "1.27000"
 ASK = "1.27020"
 
 
-def pullback_h1_candles(*, now: datetime = NOW, count: int = 24) -> list[dict]:
+def pullback_h1_candles(*, now: datetime = NOW, count: int = 60) -> list[dict]:
     """Completed uptrend whose last bar pulls back to SMA8, plus a forming bar."""
 
     origin = now - timedelta(hours=count + 1)
@@ -124,6 +124,7 @@ def _run(tmp_path: Path, **kwargs):
     defaults = dict(
         once=True,
         journal_file=str(tmp_path / "journal.sqlite"),
+        research_file=str(tmp_path / "research.sqlite"),
         api_token=DEMO_TOKEN,
         account_id=DEMO_ACCOUNT_ID,
         transport=transport,
@@ -529,6 +530,7 @@ def test_token_never_printed(tmp_path: Path, capsys) -> None:
     lines: list[str] = []
     result = run_autotrade_cycle(
         journal_file=str(tmp_path / "journal.sqlite"),
+        research_file=str(tmp_path / "research.sqlite"),
         api_token=secret,
         account_id=DEMO_ACCOUNT_ID,
         transport=_transport(),

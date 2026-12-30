@@ -18,6 +18,16 @@ from market_intel.offline import (
 UTC_NOON = datetime(2026, 3, 12, 12, 0, tzinfo=timezone.utc)
 
 
+@pytest.fixture(autouse=True)
+def isolate_research_db(tmp_path, monkeypatch) -> None:
+    """Keep Module 6 writes off the real ~/.market-intel/research.sqlite."""
+
+    monkeypatch.setenv(
+        "MARKET_INTEL_RESEARCH_DB_PATH",
+        str(tmp_path / "research.sqlite"),
+    )
+
+
 @pytest.fixture
 def now() -> datetime:
     return UTC_NOON
