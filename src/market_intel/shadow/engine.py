@@ -1,4 +1,9 @@
-"""Evaluate and reconcile virtual shadow trades on completed MBA candles."""
+"""Evaluate and reconcile virtual shadow trades on completed MBA candles.
+
+Shadow entries are virtual market orders: they fill at the live bid/ask
+fetched at decision time, not at the completed candle's close. The
+completed bar is used only to decide whether a strategy wants to trade.
+"""
 
 from __future__ import annotations
 
@@ -8,9 +13,11 @@ from decimal import Decimal
 from typing import Sequence
 
 from market_intel.adapters.oanda import OandaPracticeAdapter, bracket_prices
+from market_intel.ml.labeler import label_pending_demo_features
 from market_intel.ml.sqlite import SqliteResearchStore
-from market_intel.models import MbaCandle, Quote, Side, pip_size_for
+from market_intel.models import MbaCandle, Quote, Side, pip_size_for, spread_in_pips
 from market_intel.risk.sizing import size_position
+from market_intel.shadow.invariants import require_shadow_invariants
 from market_intel.shadow.models import (
     SHADOW_RISK_FRACTION,
     SHADOW_STRATEGIES,
@@ -36,13 +43,6 @@ TIMEOUT = timedelta(hours=SHADOW_TIMEOUT_HOURS)
 def shadow_idempotency_key(strategy_name: str, candle_time: datetime) -> str:
     stamp = candle_time.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     return f"{strategy_name}|{stamp}"
-
-
-def _spread_pips(bar: MbaCandle) -> Decimal:
-    width = bar.ask_close - bar.bid_close
-    if width < 0:
-        width = Decimal("0")
-    return width / pip_size_for(bar.instrument)
 
 
 def _pip_value_per_1000(quote: Quote) -> Decimal:
@@ -80,6 +80,15 @@ def reconcile_shadow_trade(
 
     Conservative rule: if stop and target both print in the same candle,
     the stop wins. After 48 hours the trade times out at mark-to-market.
+
+    Partial-bar rule: a completed candle whose open is earlier than
+    `entry_time` contains price action from before the virtual fill. OHLC
+    cannot tell whether a high or low printed before or after entry, so
+    that bar is ignored for stop/target and timeout. The first eligible
+    bar is the first one that opened at or after the decision. This can
+    miss a stop that hit in the remainder of the entry bar and later
+    recovered; that is accepted because using the partial bar's range
+    would let pre-entry prices close the trade.
     """
 
     if trade.status is not ShadowTradeStatus.OPEN:
@@ -90,6 +99,8 @@ def reconcile_shadow_trade(
     last_seen: MbaCandle | None = None
     for bar in done:
         if bar.time <= trade.candle_open_time:
+            continue
+        if bar.time < trade.entry_time:
             continue
         if bar.time >= deadline:
             break
@@ -151,28 +162,27 @@ def _open_shadow_trade(
     in_news_blackout_30m: bool | None = None,
     in_news_blackout_15m: bool | None = None,
 ) -> ShadowTrade:
-    spread = _spread_pips(bar)
+    spread = spread_in_pips(quote)
     stop = max(Decimal(stop_pips), Decimal("10"))
     signed = 1 if side is Side.BUY else -1
     take_profit_pips = (stop * Decimal(take_profit_r)).quantize(Decimal("0.1"))
     stop_price, target_price = bracket_prices(
         instrument=bar.instrument,
         units=signed,
-        bid=bar.bid_close,
-        ask=bar.ask_close,
+        bid=quote.bid,
+        ask=quote.ask,
         stop_pips=stop,
         take_profit_pips=take_profit_pips,
     )
-    entry_price = bar.ask_close if side is Side.BUY else bar.bid_close
+    entry_price = quote.ask if side is Side.BUY else quote.bid
     sized = size_position(
         equity=virtual_equity,
         stop_pips=stop,
         pip_value_per_1000_units=_pip_value_per_1000(quote),
         risk_fraction=SHADOW_RISK_FRACTION,
     )
-    duration = bar_duration(timeframe)
     spread_cost_r = (spread / stop) if stop > 0 else Decimal("0")
-    return ShadowTrade(
+    trade = ShadowTrade(
         trade_id=str(uuid.uuid4()),
         idempotency_key=shadow_idempotency_key(strategy_name, bar.time),
         strategy_name=strategy_name,
@@ -183,10 +193,10 @@ def _open_shadow_trade(
         decision_time=decision_time,
         side=side,
         status=ShadowTradeStatus.OPEN,
-        entry_time=bar.time + duration,
+        entry_time=decision_time,
         entry_price=entry_price,
-        entry_bid=bar.bid_close,
-        entry_ask=bar.ask_close,
+        entry_bid=quote.bid,
+        entry_ask=quote.ask,
         stop_price=Decimal(stop_price),
         target_price=Decimal(target_price),
         stop_pips=stop,
@@ -199,6 +209,8 @@ def _open_shadow_trade(
         in_news_blackout_30m=in_news_blackout_30m,
         in_news_blackout_15m=in_news_blackout_15m,
     )
+    require_shadow_invariants(trade, live_quote=quote)
+    return trade
 
 
 def run_shadow_cycle(
@@ -275,4 +287,8 @@ def run_shadow_cycle(
             in_news_blackout_15m=in_news_blackout_15m,
         )
         opened.append(store.record_shadow_trade(trade))
+    try:
+        label_pending_demo_features(store, candles=h1, now=now)
+    except Exception:  # noqa: BLE001 — labeling must not halt shadow evaluation
+        pass
     return tuple(opened)

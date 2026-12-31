@@ -184,7 +184,7 @@ def _shadow(**overrides) -> ShadowTrade:
         trade_id="shadow-1",
         idempotency_key="h1_trend_pullback|20261230T120000Z",
         strategy_name="h1_trend_pullback",
-        strategy_version="1.0.0",
+        strategy_version="1.1.0",
         instrument="GBP_USD",
         timeframe="H1",
         candle_open_time=NOW - timedelta(hours=1),

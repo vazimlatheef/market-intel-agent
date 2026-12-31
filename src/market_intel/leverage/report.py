@@ -12,6 +12,7 @@ from market_intel.leverage.engine import news_window_stats, simulate_all_tiers
 from market_intel.leverage.models import ClosedSimTrade, LeverageReport, LeverageTierSummary
 from market_intel.ml.labeler import LABEL_VERSION
 from market_intel.ml.sqlite import SqliteResearchStore
+from market_intel.shadow.invariants import is_legacy_shadow_version
 from market_intel.shadow.models import ShadowTradeStatus
 
 
@@ -25,6 +26,7 @@ def collect_closed_sim_trades(
     *,
     now: datetime,
     days: int | None = None,
+    include_legacy: bool = False,
 ) -> tuple[ClosedSimTrade, ...]:
     cutoff = None if days is None else now - timedelta(days=days)
     rows: list[ClosedSimTrade] = []
@@ -54,6 +56,8 @@ def collect_closed_sim_trades(
         )
 
     for trade in store.list_shadow_trades():
+        if not include_legacy and is_legacy_shadow_version(trade.strategy_version):
+            continue
         if trade.status is ShadowTradeStatus.OPEN or trade.net_r is None:
             continue
         stamp = trade.entry_time
@@ -83,11 +87,17 @@ def collect_leverage_report(
     research_path: str,
     now: datetime | None = None,
     days: int | None = None,
+    include_legacy: bool = False,
 ) -> LeverageReport:
     when = now or datetime.now(timezone.utc)
     if when.tzinfo is None:
         when = when.replace(tzinfo=timezone.utc)
-    trades = collect_closed_sim_trades(store, now=when, days=days)
+    trades = collect_closed_sim_trades(
+        store,
+        now=when,
+        days=days,
+        include_legacy=include_legacy,
+    )
     grouped: dict[tuple[str, str], list[ClosedSimTrade]] = {}
     for trade in trades:
         grouped.setdefault((trade.source, trade.strategy_name), []).append(trade)
@@ -115,6 +125,7 @@ def format_leverage_report(report: LeverageReport) -> tuple[str, ...]:
         "Live trading is impossible. This is a virtual £100 replay.",
         f"Research DB : {report.research_path}",
         f"Window      : {window}",
+        "Shadow fills: live-quote rows only unless --include-legacy is set",
         "FCA cap     : 30:1 notional / 50% margin floor",
         "Strategy                     Tier  Final £   Net £    DD%    Avg lev  Result",
     ]
@@ -143,6 +154,7 @@ def run_leverage_report(
     days: int | None = None,
     emit_json: bool = False,
     now: datetime | None = None,
+    include_legacy: bool = False,
     out: Callable[[str], None] | None = None,
 ) -> int:
     printer = out or print
@@ -152,7 +164,13 @@ def run_leverage_report(
     path = research_db_path(research_file)
     store = SqliteResearchStore(path)
     try:
-        report = collect_leverage_report(store, research_path=path, now=now, days=days)
+        report = collect_leverage_report(
+            store,
+            research_path=path,
+            now=now,
+            days=days,
+            include_legacy=include_legacy,
+        )
         for line in format_leverage_report(report):
             printer(line)
         if emit_json:
