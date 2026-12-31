@@ -1,7 +1,8 @@
 """Five completed-candle GBP/USD shadow strategies.
 
 Signals use mid OHLC from completed MBA bars. Entries later fill at the
-real bid/ask close so spread is charged once, at the decision.
+live bid/ask fetched at decision time so spread is charged once, at the
+executable quote rather than the stale candle close.
 """
 
 from __future__ import annotations

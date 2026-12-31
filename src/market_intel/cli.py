@@ -494,7 +494,7 @@ def run_webhook_command(
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="market_intel",
-        description="Paper-only market intelligence CLI (Module 8).",
+        description="Paper-only market intelligence CLI (Module 9).",
     )
     sub = parser.add_subparsers(dest="command")
     demo = sub.add_parser("demo", help="Run the offline paper demo with SQLite journaling.")
@@ -596,6 +596,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="SQLite research path (default: ~/.market-intel/research.sqlite).",
     )
     shadow.add_argument("--json", action="store_true", help="Also print shadow status as JSON.")
+    shadow.add_argument(
+        "--include-legacy",
+        action="store_true",
+        help="Include pre-1.1.0 shadow rows that filled at the completed candle close.",
+    )
     leverage = sub.add_parser(
         "leverage-report",
         help="Replay closed research trades across 1/2/5/10 percent risk with a 30:1 cap.",
@@ -612,6 +617,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Only replay trades from the last N days (default: all history).",
     )
     leverage.add_argument("--json", action="store_true", help="Also print the leverage report as JSON.")
+    leverage.add_argument(
+        "--include-legacy",
+        action="store_true",
+        help="Include pre-1.1.0 shadow rows that filled at the completed candle close.",
+    )
     return parser
 
 
@@ -671,6 +681,7 @@ def main(argv: list[str] | None = None) -> int:
         return run_shadow_status(
             research_file=research_db_path(args.research),
             emit_json=bool(args.json),
+            include_legacy=bool(args.include_legacy),
             out=print,
         )
     if args.command == "leverage-report":
@@ -678,6 +689,7 @@ def main(argv: list[str] | None = None) -> int:
             research_file=research_db_path(args.research),
             days=args.days,
             emit_json=bool(args.json),
+            include_legacy=bool(args.include_legacy),
             out=print,
         )
     parser.print_help()

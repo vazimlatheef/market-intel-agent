@@ -21,6 +21,7 @@ from market_intel.ml.models import (
     TradeOutcome,
 )
 from market_intel.models import Side
+from market_intel.shadow.invariants import is_legacy_shadow_version, require_shadow_invariants
 from market_intel.shadow.models import ShadowTrade, ShadowTradeStatus
 
 SCHEMA = """
@@ -519,6 +520,8 @@ class SqliteResearchStore:
         existing = self.get_shadow_trade_by_key(trade.idempotency_key)
         if existing is not None:
             return existing
+        if not is_legacy_shadow_version(trade.strategy_version):
+            require_shadow_invariants(trade)
         try:
             self._conn.execute(
                 """

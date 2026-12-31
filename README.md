@@ -19,6 +19,9 @@ feature logging. The paper strategy and safety gates stay unchanged.
 Practice testing adds a clamped OANDA candle window for `ml-backfill`, a
 practice-only weekly loss-cap override, an 08:00–20:00 Europe/London session,
 and a multi-strategy shadow runner that never places extra OANDA orders.
+Module 9 prices those shadow trades as virtual market orders at the live
+decision-time bid/ask, keeps pre-fix rows distinguishable, and adds a
+data-quality invariant check for stale fills.
 
 This repository is a production-style engineering portfolio project.
 It is **not** live trading software and **not** financial advice.
@@ -416,7 +419,11 @@ python -m market_intel.cli ml-status
 
 Hourly `autotrade --once` writes the same feature row with `source="demo"`
 whenever the baseline signal is BUY or SELL. Live runs now request 60 H1
-candles so SMA50 is always available.
+candles so SMA50 is always available. Demo feature rows already store the
+live bid/ask at decision time. Demo labels, when the forward window is
+complete, fill at that stored quote rather than the next bar open.
+Backtest rows still fill at the next bar open, which is the historical
+bar-close convention.
 
 `ml-backfill` never asks OANDA for candles past `now`. Practice returns
 `400 Bad Request` when `to` is in the future, and the adapter also strips
@@ -427,10 +434,29 @@ microseconds and skips empty/equal windows.
 OANDA nets GBP/USD positions, so the live demo book stays at one open
 practice trade. To compare candidate rules across the same London + US day
 without stacking orders, `autotrade --once` also runs a **shadow**
-evaluator. Shadow trades are virtual: they use completed MBA candles, 1%
-virtual risk, 2R targets, ATR stops (minimum 10 pips), the real bid/ask
-spread at entry, one open shadow position per strategy, and conservative
-SL-first / 48-hour timeout reconciliation.
+evaluator. Shadow trades are virtual market orders: the completed MBA
+candle decides whether a strategy wants to trade, then the fill uses the
+live bid/ask fetched at decision time (BUY at the ask, SELL at the bid).
+They use 1% virtual risk, 2R targets, ATR stops (minimum 10 pips), the
+live spread at entry, one open shadow position per strategy, and
+conservative SL-first / 48-hour timeout reconciliation.
+
+Filling a shadow trade at the completed candle's bid/ask close is
+look-ahead and optimistic. The hourly cycle runs a few minutes after the
+hour, so the last completed close is already stale. On 31 Dec 2026 the
+08:05 UTC cycle recorded a SELL at the 07:00 bar's bid close 1.26790
+while the live quote was 1.26661 / 1.26669, about 12.9 pips worse, and
+the recorded spread was 0.0–0.3 pips against a live spread of about
+0.8–1.2 pips. That makes shadow R, leverage replay, and later ML labels
+look better than a real market order placed at decision time.
+
+`SHADOW_STRATEGY_VERSION` is `1.1.0` for live-quote fills. Pre-fix
+`1.0.0` rows stay in `research.sqlite` and are excluded from
+`shadow-status` and `leverage-report` unless `--include-legacy` is set.
+Reconciliation ignores any completed bar that opened before `entry_time`,
+because that bar's high/low can include prices from before the virtual
+fill and OHLC cannot tell the two apart. The first eligible exit bar is
+the first one that opened at or after the decision.
 
 Strategies:
 
@@ -442,9 +468,15 @@ Strategies:
 
 Shadow rows live in `research.sqlite` beside the Module 6 tables.
 
+`shadow-status` also prints how many stored shadow rows violate the
+data-quality invariants: `entry_time` earlier than `decision_time` minus
+a two-second tolerance, or a recorded spread that does not match the
+live quote logged on the same cycle's `source=demo` feature row.
+
 ```bash
 python -m market_intel.cli shadow-status
 python -m market_intel.cli shadow-status --json
+python -m market_intel.cli shadow-status --include-legacy
 ```
 
 ## Module 8: practice rule-testing lab and leverage replay
@@ -482,6 +514,7 @@ Wins and losses are both stored in `research.sqlite`.
 ```bash
 python -m market_intel.cli leverage-report
 python -m market_intel.cli leverage-report --days 1 --json
+python -m market_intel.cli leverage-report --include-legacy
 ```
 
 ## Tests
@@ -502,7 +535,8 @@ spread, kill switch, live-URL rejection, BST session), Module 6 research
 idempotency, zero-lookahead features, conservative SL-first/timeout labels,
 live demo logging, future-window backfill clamps, the practice weekly-cap
 override, multi-strategy shadow comparison, Module 8 practice-lab overrides,
-news-window tags, leverage replay, and the golden eval gate.
+news-window tags, leverage replay, live-quote shadow fills, shadow
+data-quality invariants, and the golden eval gate.
 
 ## Paper-mode rules
 

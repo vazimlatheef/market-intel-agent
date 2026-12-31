@@ -11,7 +11,8 @@ from pydantic import field_validator
 
 from market_intel.models import FrozenModel, Side
 
-SHADOW_STRATEGY_VERSION = "1.0.0"
+SHADOW_STRATEGY_VERSION = "1.1.0"
+SHADOW_LEGACY_VERSION = "1.0.0"
 SHADOW_STRATEGIES = (
     "h1_trend_pullback",
     "h1_trend_pullback_confirmed",
@@ -102,4 +103,7 @@ class ShadowStatus(FrozenModel):
     research_path: str
     strategies: tuple[ShadowStrategyStats, ...]
     news_windows: tuple[ShadowNewsWindowStats, ...] = ()
+    include_legacy: bool = False
+    excluded_legacy_count: int = 0
+    invariant_violations: int = 0
     paper: Literal[True] = True

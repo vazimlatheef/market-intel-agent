@@ -8,6 +8,10 @@ from typing import Callable
 
 from market_intel.config import research_db_path
 from market_intel.ml.sqlite import SqliteResearchStore
+from market_intel.shadow.invariants import (
+    count_stored_shadow_violations,
+    is_legacy_shadow_version,
+)
 from market_intel.shadow.models import (
     SHADOW_STRATEGIES,
     ShadowNewsWindowStats,
@@ -38,8 +42,25 @@ def _closed_stats(label: str, trades: tuple[ShadowTrade, ...]) -> ShadowNewsWind
     )
 
 
-def collect_shadow_status(store: SqliteResearchStore, *, research_path: str) -> ShadowStatus:
-    trades = store.list_shadow_trades()
+def _visible_trades(
+    trades: tuple[ShadowTrade, ...],
+    *,
+    include_legacy: bool,
+) -> tuple[tuple[ShadowTrade, ...], int]:
+    if include_legacy:
+        return trades, 0
+    visible = tuple(trade for trade in trades if not is_legacy_shadow_version(trade.strategy_version))
+    return visible, len(trades) - len(visible)
+
+
+def collect_shadow_status(
+    store: SqliteResearchStore,
+    *,
+    research_path: str,
+    include_legacy: bool = False,
+) -> ShadowStatus:
+    stored = store.list_shadow_trades()
+    trades, excluded = _visible_trades(stored, include_legacy=include_legacy)
     rows: list[ShadowStrategyStats] = []
     for name in SHADOW_STRATEGIES:
         subset = tuple(trade for trade in trades if trade.strategy_name == name)
@@ -90,13 +111,26 @@ def collect_shadow_status(store: SqliteResearchStore, *, research_path: str) -> 
         research_path=research_path,
         strategies=tuple(rows),
         news_windows=news_windows,
+        include_legacy=include_legacy,
+        excluded_legacy_count=excluded,
+        invariant_violations=count_stored_shadow_violations(store),
     )
 
 
 def format_shadow_status(status: ShadowStatus) -> tuple[str, ...]:
+    scope = (
+        "including legacy 1.0.0 candle-close fills"
+        if status.include_legacy
+        else "live-quote fills only (legacy 1.0.0 rows excluded)"
+    )
     lines = [
         "Market-intel shadow status — PAPER/PRACTICE ONLY",
         f"Research DB : {status.research_path}",
+        f"Fill model  : {scope}",
+        f"Legacy rows : {status.excluded_legacy_count} excluded"
+        if not status.include_legacy
+        else "Legacy rows : included by --include-legacy",
+        f"Invariant violations : {status.invariant_violations} stored shadow row(s)",
         "Strategy                         Open  Closed  Win rate  Total R  Expectancy R  Avg spread R",
     ]
     for row in status.strategies:
@@ -119,13 +153,18 @@ def run_shadow_status(
     *,
     research_file: str | None = None,
     emit_json: bool = False,
+    include_legacy: bool = False,
     out: Callable[[str], None] | None = None,
 ) -> int:
     printer = out or print
     path = research_db_path(research_file)
     store = SqliteResearchStore(path)
     try:
-        status = collect_shadow_status(store, research_path=path)
+        status = collect_shadow_status(
+            store,
+            research_path=path,
+            include_legacy=include_legacy,
+        )
         for line in format_shadow_status(status):
             printer(line)
         if emit_json:
